@@ -34,10 +34,10 @@ pub(crate) struct UnarmedProvider {
 
 /// The providers this repository cannot smoke today.
 ///
-/// Every note comes from a run. Six name the environment variable they want,
-/// from run 34126157647 (2026-09-07). Two carry the provider's own words
-/// about the balance: Z.ai from that same run, OpenRouter from run
-/// 45243457599 (2026-11-23).
+/// Every note comes from a run. Six name the environment variable they
+/// want, from run 34126157647 (2026-09-07). Two carry the provider's own
+/// words about the balance. Z.ai's come from that same run. OpenRouter's
+/// come from run 45243457599 (2026-11-23).
 pub(crate) const UNARMED: &[UnarmedProvider] = &[
     UnarmedProvider {
         id: "openrouter",
@@ -45,8 +45,7 @@ pub(crate) const UNARMED: &[UnarmedProvider] = &[
         issue: "6442",
         note: "OPENROUTER_API_KEY works and the account is out of credits. OpenRouter answers \
                HTTP 402 `Insufficient credits` (run 45243457599, 2026-11-23). It last passed \
-               on run 36439250190, 2026-09-28, and the same refusal is what nightly-bench \
-               crashes on.",
+               on run 36439250190, 2026-09-28. The same refusal crashes nightly-bench.",
     },
     UnarmedProvider {
         id: "zai",
@@ -225,11 +224,10 @@ fn a_credential_that_vanishes_makes_an_unfunded_row_stale() {
 /// The refusal an `Unfunded` row predicts, in the provider's own words, is
 /// the one failure that confirms the row instead of failing the run.
 ///
-/// OpenRouter's body is quoted from run 45243457599 (2026-11-23) and Z.ai's
+/// OpenRouter's body comes from run 45243457599 (2026-11-23). Z.ai's comes
 /// from run 34126157647 (2026-09-07). Both reach `resolve` as `Terminal`.
-/// OpenRouter's 402 settles on the status alone; Z.ai spells an empty account
-/// as a 429, which the status cannot separate from a rate limit, so that row
-/// is settled by the body.
+/// OpenRouter's 402 settles on the status alone. Z.ai answers 429, and a
+/// rate limit answers 429 too, so its row is settled by the body.
 #[test]
 fn a_balance_refusal_confirms_an_unfunded_row() {
     let openrouter = stella_protocol::ProviderError::Terminal(
@@ -255,8 +253,8 @@ fn a_balance_refusal_confirms_an_unfunded_row() {
 
 /// The half that keeps the guard pointed at the adapter: a row saying the
 /// account is empty excuses an empty account and nothing else. OpenRouter
-/// routes Claude models here, so a wire-shape failure on it indicts an
-/// adapter the same way `#240` did, and must still redden the run.
+/// routes Claude models here. A wire-shape failure on it indicts an adapter,
+/// the way `#240` did, so it must still redden the run.
 #[test]
 fn a_wire_shape_failure_still_fails_a_provider_declared_unfunded() {
     let malformed = stella_protocol::ProviderError::Malformed(
@@ -273,7 +271,7 @@ fn a_wire_shape_failure_still_fails_a_provider_declared_unfunded() {
 }
 
 /// A provider with no row is judged the way it always was, whatever its
-/// failure says. Anthropic is armed again, and it is the adapter `#240` was
+/// failure says. Anthropic is armed again. It is the adapter `#240` was
 /// filed on, so nothing about its account excuses a failure there.
 #[test]
 fn a_provider_with_no_row_is_never_excused_by_one() {
