@@ -34,17 +34,18 @@ pub(crate) struct UnarmedProvider {
 
 /// The providers this repository cannot smoke today.
 ///
-/// Every note comes from a run. Run 34126157647 (2026-09-07) failed all
-/// eight. Six named the environment variable they wanted. Two carried the
-/// provider's own words about the balance.
+/// Every note comes from a run. Six name the environment variable they
+/// want, from run 34126157647 (2026-09-07). Two carry the provider's own
+/// words about the balance. Z.ai's come from that same run. OpenRouter's
+/// come from run 45243457599 (2026-11-23).
 pub(crate) const UNARMED: &[UnarmedProvider] = &[
     UnarmedProvider {
-        id: "anthropic",
+        id: "openrouter",
         reason: UnarmedReason::Unfunded,
-        issue: "5595",
-        note: "ANTHROPIC_API_KEY works and the account is empty. Anthropic answers HTTP 400 \
-               `Your credit balance is too low` (run 34126157647, 2026-09-07). It last passed \
-               on run 32007329950, 2026-08-17.",
+        issue: "6442",
+        note: "OPENROUTER_API_KEY works and the account is out of credits. OpenRouter answers \
+               HTTP 402 `Insufficient credits` (run 45243457599, 2026-11-23). It last passed \
+               on run 36439250190, 2026-09-28.",
     },
     UnarmedProvider {
         id: "zai",
@@ -211,10 +212,10 @@ fn a_credential_that_resolves_makes_a_no_credential_row_stale() {
 /// that stopped resolving means the row names the wrong thing.
 #[test]
 fn a_credential_that_vanishes_makes_an_unfunded_row_stale() {
-    let entry = unarmed("anthropic").expect("anthropic is declared unarmed");
+    let entry = unarmed("openrouter").expect("openrouter is declared unarmed");
     let stale = stale_declaration(entry, false).expect("a vanished credential is stale");
     assert!(
-        stale.contains("change the `anthropic` row's reason"),
+        stale.contains("change the `openrouter` row's reason"),
         "{stale}"
     );
     assert!(stale_declaration(entry, true).is_none());
@@ -223,21 +224,22 @@ fn a_credential_that_vanishes_makes_an_unfunded_row_stale() {
 /// The refusal an `Unfunded` row predicts, in the provider's own words, is
 /// the one failure that confirms the row instead of failing the run.
 ///
-/// Both bodies are quoted from run 34126157647 (2026-09-07). Both reach
-/// `resolve` as `Terminal`. Anthropic spells an empty account as a 400 and
-/// Z.ai spells one as a 429, so the status settles neither. The body does.
+/// OpenRouter's body comes from run 45243457599 (2026-11-23). Z.ai's comes
+/// from run 34126157647 (2026-09-07). Both reach `resolve` as `Terminal`.
+/// OpenRouter's 402 settles on the status alone. Z.ai answers 429, and a
+/// rate limit answers 429 too, so its row is settled by the body.
 #[test]
 fn a_balance_refusal_confirms_an_unfunded_row() {
-    let anthropic = stella_protocol::ProviderError::Terminal(
-        "terminal provider error: Anthropic HTTP 400 Bad Request: {\"type\":\"error\",\"error\":\
-         {\"type\":\"invalid_request_error\",\"message\":\"Your credit balance is too low to \
-         access the Anthropic API.\"}}"
+    let openrouter = stella_protocol::ProviderError::Terminal(
+        "terminal provider error: OpenRouter rejected the request (HTTP 402: payment \
+         required): Insufficient credits. Add more using \
+         https://openrouter.ai/settings/credits"
             .to_string(),
     );
-    let confirmed = failure_settles("anthropic", &anthropic).expect("a balance refusal confirms");
+    let confirmed = failure_settles("openrouter", &openrouter).expect("a balance refusal confirms");
     assert!(confirmed.contains("unarmed by declaration"), "{confirmed}");
     assert!(
-        confirmed.contains("5595"),
+        confirmed.contains("6442"),
         "the confirmation must point at the issue that owns the gap: {confirmed}"
     );
 
@@ -250,42 +252,43 @@ fn a_balance_refusal_confirms_an_unfunded_row() {
 }
 
 /// The half that keeps the guard pointed at the adapter: a row saying the
-/// account is empty excuses an empty account and nothing else. Anthropic is
-/// the adapter `#240` was filed on, so a wire-shape failure there must still
-/// redden the run.
+/// account is empty excuses an empty account and nothing else. OpenRouter
+/// uses the OpenAI-compatible adapter here. A wire-shape failure must still
+/// fail the run.
 #[test]
 fn a_wire_shape_failure_still_fails_a_provider_declared_unfunded() {
     let malformed = stella_protocol::ProviderError::Malformed(
         "missing field `content` at line 1 column 84".to_string(),
     );
-    let report = failure_settles("anthropic", &malformed).expect_err("a wire-shape failure fails");
+    let report = failure_settles("openrouter", &malformed).expect_err("a wire-shape failure fails");
     assert!(report.contains("WIRE SHAPE"), "{report}");
 
     let rotated = stella_protocol::ProviderError::Auth(
-        "anthropic rejected the credential (HTTP 401): invalid x-api-key".to_string(),
+        "openrouter rejected the credential (HTTP 401): invalid api key".to_string(),
     );
-    let report = failure_settles("anthropic", &rotated).expect_err("a revoked key fails");
+    let report = failure_settles("openrouter", &rotated).expect_err("a revoked key fails");
     assert!(report.contains("CREDENTIAL"), "{report}");
 }
 
 /// A provider with no row is judged the way it always was, whatever its
-/// failure says.
+/// failure says. Anthropic is armed again. It is the adapter `#240` was
+/// filed on, so nothing about its account excuses a failure there.
 #[test]
 fn a_provider_with_no_row_is_never_excused_by_one() {
     let billing = stella_protocol::ProviderError::Terminal(
-        "terminal provider error: OpenRouter HTTP 402: your credit balance is too low".to_string(),
+        "terminal provider error: Anthropic HTTP 400: your credit balance is too low".to_string(),
     );
-    assert!(failure_settles("openrouter", &billing).is_err());
+    assert!(failure_settles("anthropic", &billing).is_err());
 }
 
 /// The last direction a row can go stale: the account is funded again, the
 /// call succeeds, and a row saying it cannot is now wrong.
 #[test]
 fn a_success_fails_a_provider_declared_unfunded() {
-    let stale = success_contradicts("anthropic").expect("a funded call is stale");
-    assert!(stale.contains("Delete the `anthropic` row"), "{stale}");
+    let stale = success_contradicts("openrouter").expect("a funded call is stale");
+    assert!(stale.contains("Delete the `openrouter` row"), "{stale}");
     assert!(
-        success_contradicts("openrouter").is_none(),
+        success_contradicts("anthropic").is_none(),
         "an armed provider's success is a pass, not a contradiction"
     );
     assert!(
