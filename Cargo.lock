@@ -3162,9 +3162,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -3316,7 +3316,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -3346,7 +3346,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-autonomy",
  "stella-context",
  "stella-core",
@@ -3389,7 +3389,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-embed",
  "tempfile",
  "thiserror 2.0.21",
@@ -3407,7 +3407,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-protocol",
  "stella-time",
  "thiserror 2.0.21",
@@ -3490,7 +3490,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-embed",
  "stella-store",
  "tempfile",
@@ -3536,7 +3536,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-core",
  "stella-protocol",
  "stella-store",
@@ -3560,7 +3560,7 @@ dependencies = [
  "rpassword",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-home",
  "stella-protocol",
  "stella-tty",
@@ -3579,7 +3579,7 @@ dependencies = [
  "libc",
  "rusqlite",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-ansi",
  "stella-autonomy",
  "stella-context",
@@ -3626,7 +3626,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
 ]
 
@@ -3637,7 +3637,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-core",
  "stella-learn",
  "stella-protocol",
@@ -3697,7 +3697,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-home",
  "stella-protocol",
  "tempfile",
@@ -3734,7 +3734,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "stella-autonomy",
  "stella-core",
  "stella-diff",
