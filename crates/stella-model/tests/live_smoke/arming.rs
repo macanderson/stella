@@ -45,7 +45,7 @@ pub(crate) const UNARMED: &[UnarmedProvider] = &[
         issue: "6442",
         note: "OPENROUTER_API_KEY works and the account is out of credits. OpenRouter answers \
                HTTP 402 `Insufficient credits` (run 45243457599, 2026-11-23). It last passed \
-               on run 36439250190, 2026-09-28. The same refusal crashes nightly-bench.",
+               on run 36439250190, 2026-09-28.",
     },
     UnarmedProvider {
         id: "zai",
@@ -253,8 +253,8 @@ fn a_balance_refusal_confirms_an_unfunded_row() {
 
 /// The half that keeps the guard pointed at the adapter: a row saying the
 /// account is empty excuses an empty account and nothing else. OpenRouter
-/// routes Claude models here. A wire-shape failure on it indicts an adapter,
-/// the way `#240` did, so it must still redden the run.
+/// uses the OpenAI-compatible adapter here. A wire-shape failure must still
+/// fail the run.
 #[test]
 fn a_wire_shape_failure_still_fails_a_provider_declared_unfunded() {
     let malformed = stella_protocol::ProviderError::Malformed(
