@@ -22,18 +22,20 @@
 # A secret this repository does not hold is DECLARED rather than absent.
 # `crates/stella-model/tests/live_smoke/arming.rs` carries the list: one row
 # per provider that cannot run, naming what is missing, the run that
-# established it, and the issue that owns it (ADR 0039, #5595). Today eight
-# of the nine sit there — six with no credential in the repository secrets,
-# and OpenRouter and Z.ai with a working key and an empty account. A green
-# run means one live call plus eight declared rows, and the log prints each
-# one.
+# established it, and the issue that owns it (ADR 0039, #5595). Today all
+# nine sit there: six with no credential in the repository secrets, and
+# Anthropic, OpenRouter and Z.ai with a working key over an empty account. A
+# green run therefore means nine declared rows and NO live call, and the log
+# prints each row. That is the blind state this suite exists to prevent, and
+# it is a fact about the accounts rather than about the code. `#6442` is
+# where the credentials and the balances are being chased.
 #
 # The rows are checked against this job's environment, so they cannot go
 # stale in silence. Add one of the secrets below and the run goes RED, naming
-# the row to delete; that is how a provider gets re-armed. The two unfunded
+# the row to delete; that is how a provider gets re-armed. The three unfunded
 # providers still call their endpoints — an empty account is refused before
 # anything is billed — and pass only on a billing refusal, so
-# a wire-shape regression on OpenRouter still fails this job.
+# a wire-shape regression on any of them still fails this job.
 #
 # `resolve` classifies each failure. For an undetermined error, HTTP 402 or
 # a captured billing phrase yields BILLING. Only an `Unfunded` row can

@@ -35,10 +35,21 @@ pub(crate) struct UnarmedProvider {
 /// The providers this repository cannot smoke today.
 ///
 /// Every note comes from a run. Six name the environment variable they
-/// want, from run 34126157647 (2026-09-07). Two carry the provider's own
+/// want, from run 34126157647 (2026-09-07). Three carry the provider's own
 /// words about the balance. Z.ai's come from that same run. OpenRouter's
-/// come from run 45243457599 (2026-11-23).
+/// come from run 45243457599 (2026-11-23). Anthropic's come from run
+/// 46500175478 (2026-11-30), where the account was empty again.
 pub(crate) const UNARMED: &[UnarmedProvider] = &[
+    UnarmedProvider {
+        id: "anthropic",
+        reason: UnarmedReason::Unfunded,
+        issue: "6442",
+        note: "ANTHROPIC_API_KEY works and the account is empty. Anthropic answers HTTP 400 \
+               `Your credit balance is too low` (run 46500175478, 2026-11-30). The account was \
+               funded between runs 40333788884 (2026-10-26) and 41484504554 (2026-11-02) and \
+               was empty again by that 11-30 run, so a reader of a green run should expect this \
+               row to turn over. It last passed on run 32007329950, 2026-08-17.",
+    },
     UnarmedProvider {
         id: "openrouter",
         reason: UnarmedReason::Unfunded,
@@ -271,14 +282,22 @@ fn a_wire_shape_failure_still_fails_a_provider_declared_unfunded() {
 }
 
 /// A provider with no row is judged the way it always was, whatever its
-/// failure says. Anthropic is armed again. It is the adapter `#240` was
-/// filed on, so nothing about its account excuses a failure there.
+/// failure says.
+///
+/// Every id in `LIVE_PROVIDERS` carries a row today, so the exemplar is an
+/// id the table has never held. That is the state every provider returns to
+/// as its row goes stale, and the arm this test guards is the lookup miss
+/// rather than any one vendor.
 #[test]
 fn a_provider_with_no_row_is_never_excused_by_one() {
-    let billing = stella_protocol::ProviderError::Terminal(
-        "terminal provider error: Anthropic HTTP 400: your credit balance is too low".to_string(),
+    assert!(
+        unarmed("mistral").is_none(),
+        "the exemplar must be an id the table does not hold"
     );
-    assert!(failure_settles("anthropic", &billing).is_err());
+    let billing = stella_protocol::ProviderError::Terminal(
+        "terminal provider error: Mistral HTTP 402: your credit balance is too low".to_string(),
+    );
+    assert!(failure_settles("mistral", &billing).is_err());
 }
 
 /// The last direction a row can go stale: the account is funded again, the
@@ -287,9 +306,11 @@ fn a_provider_with_no_row_is_never_excused_by_one() {
 fn a_success_fails_a_provider_declared_unfunded() {
     let stale = success_contradicts("openrouter").expect("a funded call is stale");
     assert!(stale.contains("Delete the `openrouter` row"), "{stale}");
+    let stale = success_contradicts("anthropic").expect("a funded call is stale");
+    assert!(stale.contains("Delete the `anthropic` row"), "{stale}");
     assert!(
-        success_contradicts("anthropic").is_none(),
-        "an armed provider's success is a pass, not a contradiction"
+        success_contradicts("mistral").is_none(),
+        "a provider with no row has no row to contradict"
     );
     assert!(
         success_contradicts("openai").is_none(),
