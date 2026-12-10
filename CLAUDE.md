@@ -421,7 +421,6 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
   can still do for the next one, and it is what turns a collision into a
   stand-down.
 
-
 ## Headings and labels: plain nouns
 
 A heading names the thing, a caption states one fact, and no label carries a comma, a mid-dot,
