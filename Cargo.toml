@@ -50,7 +50,7 @@ members = [
 exclude = [".stella-examples"]
 
 [workspace.package]
-version = "0.9.528"
+version = "0.9.530"
 edition = "2024"
 rust-version = "1.90"
 license = "AGPL-3.0-only"
@@ -172,9 +172,10 @@ scraper = { version = "0.27", default-features = false, features = ["errors"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 hmac = "0.13"
 sha2 = "0.11"
-# Verifies the enterprise enrollment certificate in `stella-cli`. Already in
-# the lock through `contextgraph-types`, so this adds no crate to the tree.
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
+# Verifies the enterprise enrollment certificate in `stella-cli`. Version 3
+# carries curve25519-dalek 5.1.0, which fixes RUSTSEC-2026-0620. It dropped the
+# `std` feature, so none is requested.
+ed25519-dalek = { version = "3", default-features = false }
 tempfile = "3"
 # Snapshot review for the TUI v2 golden frames. The v1 deck's own golden
 # harness (`crates/stella-tui/tests/deck_render_snapshots.rs`) deliberately
