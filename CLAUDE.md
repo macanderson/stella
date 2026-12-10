@@ -347,8 +347,10 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
   table. When a current table is there, settle every `❌` row before the
   session ends:
   - **Fix it** in this PR. The review gate above covers a `❌` row
-    like any other finding. Push the commits that satisfy it, then check
-    Sourcery again for the new head, until its table shows no `❌` row.
+    like any other finding. Push the commits that satisfy it. Check
+    Sourcery again for the new head only while the gate still calls for a
+    pass, which is after a pass that found a P0 or P1. Once a pass has
+    found neither, fix its rows and read no later table.
   - **Fix the PR body** when a row misreads it, such as a `Refs #N` link
     read as a promise to finish that issue, which `Refs` does not make.
     File no follow-up issue for a row, and never move one to a later PR.
@@ -371,7 +373,8 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
     reason (over its diff limit, its weekly budget, or no post within 15
     minutes) and the check you ran in its place, such as the command and
     result that stood in for the missing review. That line is what you owe
-    instead of the table, and the PR is mergeable once it carries one.
+    instead of the table. It is not a review pass: the PR merges only once
+    some reviewer has completed one, as the review gate above requires.
   - **Sourcery has not posted yet.** No current table and no review on the
     head commit, less than 15 minutes after your latest push. Wait and check
     again.
@@ -384,7 +387,7 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
   A `❌` with neither a fix nor an answering comment, and a missing table
   with neither a wait nor a one-line refusal note in the description, are
   both untracked half-finished work. The PR stays unmergeable until it has
-  what it is owed.
+  what it is owed and has had a completed review pass.
 - **CI builds and tests; this laptop does not.** Never run `make gate`,
   `make check`, `make test`, `cargo build --workspace`, `cargo test
   --workspace`, or clippy over the workspace on the maintainer's machine.
