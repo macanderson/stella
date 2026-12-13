@@ -2528,7 +2528,7 @@ dependencies = [
  "chacha20",
  "core_detect",
  "num-traits",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_xorshift",
  "regex-syntax",
  "rusty-fork",
@@ -2583,7 +2583,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rand_pcg",
  "ring",
  "rustc-hash",
@@ -2642,9 +2642,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -3387,7 +3387,7 @@ dependencies = [
  "hmac",
  "libc",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "ratatui",
  "reqwest",
  "rpassword",
@@ -3451,7 +3451,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
@@ -3580,7 +3580,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "libc",
- "rand 0.10.4",
+ "rand 0.10.5",
  "reqwest",
  "serde",
  "serde_json",
@@ -3721,7 +3721,7 @@ version = "0.9.535"
 dependencies = [
  "async-trait",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "schemars",
  "serde",
  "serde_json",
@@ -3741,7 +3741,7 @@ dependencies = [
  "base64 0.23.1",
  "libc",
  "proptest",
- "rand 0.10.4",
+ "rand 0.10.5",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3757,7 +3757,7 @@ name = "stella-time"
 version = "0.9.535"
 dependencies = [
  "async-trait",
- "rand 0.10.4",
+ "rand 0.10.5",
  "stella-core",
  "tokio",
 ]
@@ -4464,9 +4464,9 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "trybuild"
-version = "1.0.126"
+version = "1.0.127"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d932f611d53bd71afb08d2776f4cc9cac7903aabe5263a3dded47198f6a84194"
+checksum = "4cffd62fb9c4de6cf29d1245b175a02a0e758731e63dec0eaaf25c5ad78fe259"
 dependencies = [
  "glob",
  "serde",
