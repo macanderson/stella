@@ -66,14 +66,23 @@ derives. That is the verdict a reader of the log would act on. A rejected field
 resolves to `WIRE SHAPE` and still fails. A revoked key resolves to
 `CREDENTIAL` and still fails.
 
-Anthropic is one of the two. It is the adapter `#240` was filed on. This is
-what keeps it under the guard.
+Anthropic carries such a row today. It is the adapter `#240` was filed on,
+and this is what keeps it under the guard rather than outside it. Which ids
+sit in the table is read off `UNARMED`, which turns over as accounts are
+funded and emptied, so this record names no count of them.
 
 ## Consequences
 
-A green run now carries a claim a reader can check. One provider called live.
-Eight declared, each with a reason and an issue. That is less coverage than
-nine live calls. It is more information than eight red panics.
+A green run now carries a claim a reader can check: the providers called
+live, and the declared rows beside them, each with a reason and an issue.
+That is less coverage than nine live calls. It is more information than eight
+red panics.
+
+The table can reach every provider, and on 2026-12-06 it does: six with no
+credential, and Anthropic, OpenRouter and Z.ai each with a working key over
+an empty account. A green run then proves no wire shape at all. The log says
+so on every row, which is the whole of what this record buys while the money
+is owed.
 
 The six `NoCredential` providers have no coverage. They had none before. The
 difference is that the tree says so, in a file review reaches.
@@ -82,8 +91,9 @@ The table is Rust, not YAML. The workflow still passes every secret, so adding
 one is what trips the staleness check. A list in YAML would have to be read by
 the suite anyway, and no test could reach it.
 
-`#5595` stays open on the purchase. Six keys, and two balances. Its checklist
-names what shipped and what money is still owed.
+`#5595` shipped the reporting half and is closed. `#6442` carries the
+purchase: the missing keys, and the balances. Its checklist names what money
+is still owed.
 
 ## Alternatives considered
 

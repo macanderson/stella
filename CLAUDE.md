@@ -33,7 +33,7 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
 
 - **Label every PR an agent opens.** Pass `--label agent-monitored-pr` to `gh pr create`. If the repository has no such label, create it first: `gh label create agent-monitored-pr --color fd0880 --description "Agent polls every 60 seconds fixes CI, comments, conflicts."`
 - **Poll the PR every 60 seconds.** Each poll reads the PR's state, its mergeability, and the checks on the head commit. It reads every review thread that still needs a reply: one with no inline reply after the reviewer's last comment, or one whose fix-branch reply has no commit-SHA reply after it. `gh pr view --json` does not return review threads, so read them with `gh api graphql` (`pullRequest.reviewThreads`). It also reads review bodies and top-level comments, because a finding there has no thread. Answer each finding there as Replies to PR feedback sets out, with PR comments that quote it, and record the id of the comment you answered. Start every comment a watcher posts with `<!-- pr-watch -->`. Skip comments that start with that marker or with `<!-- pr-claim -->`, so a watcher does not answer its own comments.
-- **Fix to the Codex review gate.** Mac set this on 2026-11-06 for every pull request: "codex reviews are back in action and a minimum of 1 pass is required - if any p0 or p1 is found a 2nd is also required. no matter what all feedback regardless of severity gets fixed - anything found by codex on pass 2 gets fixed too we are never leaving any feedback unaddressed moving forward i dont care how many code reviews we have to go through for any pr". Later that day he made it stricter: "no we do not leave anything behind every ounce of every review gets fixed until the reviewer says its good". Codex reviews every PR. Ask for the first pass with a PR comment that says `@codex review` when the PR opens, and wait for that pass before you judge the merge. Fix every finding at every severity, from any reviewer, in the PR that drew it. After each round of fixes, push and comment `@codex review` again, and repeat until a pass finds nothing, with no limit on passes. File no residue issue. A fix that needs Mac's decision, a credential, or real spend holds the PR unmerged. Merge once Codex's latest pass found nothing, every thread is resolved, CI passes on the head commit, and the branch has no conflict. Right before the merge, read the head sha, the review threads, the review bodies, and Codex's summary comment again. A new finding holds the merge until it is fixed, and a head that moved after its checks passed starts the gate again. Merge with `gh pr merge --match-head-commit <sha>`, so GitHub refuses the merge when the head moved after that read.
+- **Review to the P0 and P1 gate.** Mac set this on 2026-12-10 for every pull request. Do not merge a pull request that has not had at least one completed review pass. A pass is one reviewer's code and security review of the pull request, and each finding's severity is the P0 to P3 label that reviewer gives it. Count the reviews Oxagen runs automatically. When the rule calls for a pass and no automatic review has completed one, request it. Ask for no pass beyond the ones this rule requires. Fix every finding from every pass, at every severity. If a pass found a P0 or P1, get another pass after the fixes, and repeat until a pass finds no P0 or P1. Then run no further review, and fix what that last pass found without asking for another. Those fixes go unreviewed by design, and so does a merge of the base branch that needed no conflict resolution. Any other change pushed after the last pass needs a new pass. File no residue issue. A fix that needs Mac's decision, a credential, or real spend holds the PR unmerged. Merge once the latest pass found no P0 or P1, every finding is fixed, CI passes on the head commit, and the branch has no conflict. A fixed finding in a review thread has its thread resolved. A fixed finding in a review body or a top-level comment has no thread, so it is answered with a PR comment that quotes it. Right before the merge, read the head sha, the review threads, the review bodies, and the top-level comments again. A finding posted since the last read holds the merge until it is fixed. Merge with `gh pr merge --match-head-commit <sha>`, so GitHub refuses the merge when the head moved after that read.
 - **Let the review gate govern review findings.** The gate decides when the PR merges, in place of any repository rule on review rounds or passes. A defect you notice yourself still follows fix over file.
 - **Clear conflicts and CI failures as they appear.** When the PR conflicts, merge the base branch in, resolve it, and push. When a job fails, read its failing step with `gh run view --job <id> --log-failed`, fix it, and push without waiting for the rest of the run.
 - **Dispatch subagents.** Give each independent fix its own subagent when no two fixes touch the same file. Stay active until the PR merges or closes.
@@ -346,9 +346,11 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
   A table created before that time reviewed an older head. Treat it as no
   table. When a current table is there, settle every `❌` row before the
   session ends:
-  - **Fix it** in this PR. The Codex review gate above covers a `❌` row
-    like any other finding. Push the commits that satisfy it, then check
-    Sourcery again for the new head, until its table shows no `❌` row.
+  - **Fix it** in this PR. The review gate above covers a `❌` row
+    like any other finding. Push the commits that satisfy it. Check
+    Sourcery again for the new head only while the gate still calls for a
+    pass, which is after a pass that found a P0 or P1. Once a pass has
+    found neither, fix its rows and read no later table.
   - **Fix the PR body** when a row misreads it, such as a `Refs #N` link
     read as a promise to finish that issue, which `Refs` does not make.
     File no follow-up issue for a row, and never move one to a later PR.
@@ -371,7 +373,8 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
     reason (over its diff limit, its weekly budget, or no post within 15
     minutes) and the check you ran in its place, such as the command and
     result that stood in for the missing review. That line is what you owe
-    instead of the table, and the PR is mergeable once it carries one.
+    instead of the table. It is not a review pass: the PR merges only once
+    some reviewer has completed one, as the review gate above requires.
   - **Sourcery has not posted yet.** No current table and no review on the
     head commit, less than 15 minutes after your latest push. Wait and check
     again.
@@ -384,7 +387,7 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
   A `❌` with neither a fix nor an answering comment, and a missing table
   with neither a wait nor a one-line refusal note in the description, are
   both untracked half-finished work. The PR stays unmergeable until it has
-  what it is owed.
+  what it is owed and has had a completed review pass.
 - **CI builds and tests; this laptop does not.** Never run `make gate`,
   `make check`, `make test`, `cargo build --workspace`, `cargo test
   --workspace`, or clippy over the workspace on the maintainer's machine.
@@ -417,10 +420,6 @@ Mac set this on 2026-09-26 for every repository. The `agent-monitored-pr` label 
   comment yourself. Posting the claim is the half a session without `gh`
   can still do for the next one, and it is what turns a collision into a
   stand-down.
-
-## Attribution
-
-Write no Claude attribution anywhere: no `Co-Authored-By` line naming Claude, no `claude.ai/code` session or project link, and no "Generated with Claude Code" line. This covers commits, PR bodies, issue bodies, and every comment. Mac set this on 2026-10-11 for every repository. `.claude/settings.json` turns off Claude Code's own commit and PR attribution.
 
 ## Headings and labels: plain nouns
 
