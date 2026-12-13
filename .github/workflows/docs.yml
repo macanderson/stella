@@ -64,7 +64,7 @@ jobs:
           # `packageManager` from it.
           package_json_file: website/package.json
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm
@@ -143,7 +143,7 @@ jobs:
         with:
           package_json_file: website/package.json
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm
@@ -210,7 +210,7 @@ jobs:
           tar -czf /tmp/stella-standalone.tgz -C "$standalone" .
           echo "packaged $(du -h /tmp/stella-standalone.tgz | cut -f1)"
 
-      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: arn:aws:iam::916294258235:role/gha-deploy-stella
           aws-region: us-east-1
