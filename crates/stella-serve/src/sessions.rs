@@ -90,12 +90,27 @@ use crate::session::{SettleHook, TurnSettlement};
 /// Ceiling on retained sessions.
 ///
 /// Each one holds a full transcript in memory, so the cap bounds the *count*
-/// of transcripts an authenticated caller can pin (their individual size is
-/// bounded by the engine's own compaction). A `const` rather than a config
-/// field for the same reason as `MAX_LIVE_TURNS`: a host that could raise the
-/// cap could remove it. 64 is twice the live-turn cap — a session is idle
-/// most of its life, so more of them coexist than turns do.
-const MAX_SESSIONS: usize = 64;
+/// of transcripts an authenticated caller can pin. Nothing here bounds their
+/// bytes, so an operator sizes memory from both cases below:
+///
+/// - **Worst case.** The system prompt is kept verbatim and never compacted,
+///   and the only limit on it is the 8 MiB request body cap in `http.rs`. So
+///   256 sessions can pin about 2 GiB of system prompts alone. Each turn's
+///   input is held to the same body cap. A turn runs on a clone of the
+///   history, so a session with a live turn holds a second copy until the
+///   turn settles, and up to `MAX_LIVE_TURNS` sessions can do that at once.
+/// - **Typical case, an estimate.** Compaction bounds the *estimated tokens*
+///   in a transcript, not its bytes. At the default `compaction_budget_tokens`
+///   of 150,000, and at about four bytes a token for English prose, a
+///   transcript compacts near 600 KB, so 256 sessions hold on the order of
+///   150 MB. Content with more bytes per token, or a higher per-turn
+///   compaction budget, raises that figure.
+///
+/// A `const` rather than a config field for the same reason as `MAX_LIVE_TURNS`:
+/// a host that could raise the cap could remove it. 256 is twice the live-turn
+/// cap — a session is idle most of its life, so more of them coexist than turns
+/// do.
+const MAX_SESSIONS: usize = 256;
 
 /// The session registry: id → retained conversation.
 ///
@@ -587,6 +602,9 @@ mod tests {
     /// At the cap, an idle-expired session is evicted (longest idle first) —
     /// and when nothing qualifies, the create is refused instead of taking a
     /// conversation someone is still using.
+    ///
+    /// The fill count is the literal 256 rather than `MAX_SESSIONS`, so the
+    /// test pins the number and fails if the cap moves without it.
     #[test]
     fn the_cap_evicts_expired_idle_sessions_and_otherwise_refuses() {
         let registry = SessionRegistry::new();
@@ -594,13 +612,15 @@ mod tests {
         let budget = || BudgetGuard::new(BudgetMode::Off, None, None);
         // Fill to the cap with a TTL of zero: everything idle is instantly
         // expired, so each create past the cap evicts the longest-idle one.
-        for _ in 0..MAX_SESSIONS {
+        for n in 0..256 {
             assert!(
                 registry
                     .register(Vec::new(), budget(), Duration::ZERO, &observer)
-                    .is_some()
+                    .is_some(),
+                "session {n} of 256 must be admitted"
             );
         }
+        assert_eq!(registry.sessions().len(), 256, "the registry is full");
         assert!(
             registry
                 .register(Vec::new(), budget(), Duration::ZERO, &observer)

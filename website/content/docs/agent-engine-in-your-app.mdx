@@ -428,7 +428,7 @@ you report a rate limit as `terminal`, you silently lose the backoff you wanted.
   /v1/turns/{id}/cancel` releases it. The turn shuts down cleanly rather than getting
   killed outright, so a client still streaming events gets a final frame with an
   `aborted` outcome and its final cost.
-- **Handle 429s.** At most 32 turns can run at once. Go over that limit and you get a
+- **Handle 429s.** At most 128 turns can run at once. Go over that limit and you get a
   429 response with `Retry-After: 5`.
 - **The event stream allows only one subscriber.** A second `GET` on the same turn's
   events returns 409. If you need to fan updates out to multiple users, do it from

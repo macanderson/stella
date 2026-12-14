@@ -363,7 +363,7 @@ impl ServeConfig {
 /// This is a sidecar for one trusted host, not an internet-facing server, and
 /// the deployment must supply what it omits:
 ///
-/// - **Turns are capped, connections are not.** At most 32 may be registered at
+/// - **Turns are capped, connections are not.** At most 128 may be registered at
 ///   once — past that, `POST /v1/turns` answers `429` with a `Retry-After` —
 ///   because each one holds an OS thread until its stream ends.
 ///   Accepted *connections* are still unbounded: a semaphore over them is not

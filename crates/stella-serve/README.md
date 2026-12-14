@@ -253,7 +253,7 @@ climbing count means a host is minting per-request provider ids.
   budget, completion) it is retained for a late stream, but it is no longer
   protected: when the registry is full, finished-unstreamed turns are reclaimed
   oldest-first to admit a new one, and a reclaimed id answers 404. That is what
-  keeps the 32-turn cap a queue rather than a one-way latch — a host that
+  keeps the 128-turn cap a queue rather than a one-way latch — a host that
   abandons turns cannot wedge the server into refusing every later create.
 - **`max_steps` from the wire is validated, not clamped.** `0` is a 400 (it would
   produce a zero-iteration turn that aborts with the misleading "reached the step
@@ -276,12 +276,16 @@ climbing count means a host is minting per-request provider ids.
 - **Reads are bounded by a 30-second deadline**, answered `408`. It applies to
   the request head and body only — never to the SSE response, which is
   long-lived by design and would be killed mid-turn by any such deadline.
-- **At most 32 turns may be live at once**; the 33rd `POST /v1/turns` is a `429`
+- **At most 128 turns may be live at once**; a `POST /v1/turns` past that is a `429`
   with `Retry-After: 5`. Accepted connections are deliberately *not* bounded: an
   SSE stream would hold a connection permit for the whole turn and starve the
   result POSTs that same turn must deliver on other connections, deadlocking the
   reverse-RPC protocol. Turns are the resource that accumulates, so turns are
   what is capped.
+- **At most 256 sessions are retained at once**, twice the turn cap, because a
+  session is idle most of its life. A `POST /v1/sessions` past that reclaims
+  the longest-idle session past `session_idle_ttl`, or answers `429` when none
+  qualifies.
 - **Turn ids are 128 random bits**, not a sequence, so seeing one id in a log or
   a proxy trace does not make every other live turn addressable.
 - **The SSE stream must not be buffered by anything in front of it.** The

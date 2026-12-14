@@ -89,7 +89,7 @@ the host sends only `input` per turn; the system prompt is minted once at
 session create and held byte-identical across turns (the prompt-cache
 contract); an **aborted turn does not write back** — the session history stays
 as it was, while the aborted turn's spend still joins `cost_usd`; sessions are
-capped (64) and one idle past `ServeConfig::session_idle_ttl` (default 1 h)
+capped (256) and one idle past `ServeConfig::session_idle_ttl` (default 1 h)
 may be reclaimed under pressure, so a long-lived host should expect `404` on a
 session it abandoned and `429` when it hoards.
 

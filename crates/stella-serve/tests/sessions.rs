@@ -307,6 +307,41 @@ async fn a_session_admits_one_turn_at_a_time_over_the_wire() {
     assert!(status.contains("200"), "cleanup cancel: {status}");
 }
 
+/// Fifty conversations, each with a turn in flight, run at once on one
+/// process. That is the load one host puts on one server, so every create has
+/// to be admitted. A live-turn cap below 50 refuses some of these turns with
+/// `429`, and the host queues instead of running them.
+#[tokio::test]
+async fn fifty_sessions_each_hold_a_live_turn_at_once() {
+    let addr = common::start_server().await;
+    let mut live = Vec::new();
+    for i in 0..50 {
+        let session_id = create_session(addr, &format!("sys {i}")).await;
+        let turn_id = create_session_turn(addr, &session_id, "hi", false).await;
+        live.push((session_id, turn_id));
+    }
+    // Every turn is still live: none was refused, and none settled to make
+    // room for a later one.
+    for (i, (session_id, turn_id)) in live.iter().enumerate() {
+        let session = get_session(addr, session_id).await;
+        assert_eq!(
+            session["live_turn"],
+            turn_id.as_str(),
+            "session {i} of 50 must still hold its live turn"
+        );
+    }
+    for (_, turn_id) in &live {
+        let (status, _) = post_json(
+            addr,
+            &format!("/v1/turns/{turn_id}/cancel"),
+            Some(TOKEN),
+            "",
+        )
+        .await;
+        assert!(status.contains("200"), "cleanup cancel: {status}");
+    }
+}
+
 /// The resource behaves like one: unknown ids are 404, deletion is terminal,
 /// empty input is refused, and deleting a session cancels its live turn.
 #[tokio::test]

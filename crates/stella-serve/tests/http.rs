@@ -568,8 +568,9 @@ async fn an_oversized_body_is_refused_with_413_rather_than_silence() {
 async fn the_live_turn_cap_refuses_further_turns_with_retry_after() {
     let addr = start_server().await;
 
-    // 32 is the cap; none of these is streamed, so all stay live.
-    for i in 0..32 {
+    // 128 is the cap; none of these is streamed, so all stay live. The count
+    // is a literal so this test pins the number a host can rely on.
+    for i in 0..128 {
         let (status, body) = post_json(addr, "/v1/turns", Some(TOKEN), &create_body()).await;
         assert!(
             status.contains("200"),
@@ -580,7 +581,7 @@ async fn the_live_turn_cap_refuses_further_turns_with_retry_after() {
     let (head, body) = post_json_head(addr, "/v1/turns", Some(TOKEN), &create_body()).await;
     assert!(
         head.contains("429"),
-        "the 33rd live turn must be refused: {head} {body}"
+        "the live turn past the cap of 128 must be refused: {head} {body}"
     );
     assert!(
         head.to_ascii_lowercase().contains("retry-after"),
@@ -621,7 +622,9 @@ async fn abandoned_finished_turns_do_not_wedge_the_cap() {
     })
     .to_string();
 
-    for i in 0..32 {
+    // Fill the registry to its cap of 128, so the create below can only be
+    // admitted by reclaiming one of these.
+    for i in 0..128 {
         let (status, body) = post_json(addr, "/v1/turns", Some(TOKEN), &abandoned).await;
         assert!(
             status.contains("200"),
