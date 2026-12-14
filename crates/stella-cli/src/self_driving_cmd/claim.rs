@@ -300,6 +300,26 @@ impl Beats for SystemBeats {
     }
 }
 
+/// Whether a renewal is due, read off the clock the expiry is written from.
+///
+/// [`beat_with`] wakes on [`STOP_POLL`] so it can see the stop flag promptly,
+/// and the obvious way to time the renewal off that is to add `STOP_POLL` on
+/// each wake. That counts the sleeps it asked for, not the time they took.
+/// `thread::sleep` promises a floor and no ceiling, so on a box running a
+/// whole test suite — or any machine under real load — each 250ms wake can
+/// take much longer, and a renewal timed by wake count then lands after the
+/// lease it renews has already expired. `renew_dispatch` refuses an expired
+/// row, so that late beat comes back [`RenewOutcome::Lost`] and the heartbeat
+/// returns: a live loop gives up the issue it is working, `live_dispatch_claims`
+/// shows the key free, and a second loop takes it. That is the collision the
+/// lease exists to stop, and a busy machine is where real turns run.
+///
+/// Subtracting two readings of that one clock costs nothing and holds under
+/// any scheduling delay: the first wake at or past the interval renews.
+fn due(last_ms: u64, now_ms: u64, interval_ms: u64) -> bool {
+    now_ms.saturating_sub(last_ms) >= interval_ms
+}
+
 /// Renew until told to stop, or until the key is somebody else's.
 ///
 /// A failed renewal is retried on the next beat — a busy SQLite file is not a
@@ -325,20 +345,21 @@ fn beat_with<B: Beats>(beats: &B, path: &Path, mut lease: DispatchLease, stop: &
     let Ok(ledger) = Ledger::open(path) else {
         return;
     };
-    let interval = Duration::from_millis(lease.heartbeat_interval_ms());
-    let mut since = Duration::ZERO;
+    let interval_ms = lease.heartbeat_interval_ms();
+    // The grant's own reading, on the clock its expiry is measured in, so the
+    // first interval is counted from when the key was actually taken.
+    let mut last_ms = lease.acquired_at_ms;
 
     while !stop.load(Ordering::Relaxed) {
         beats.sleep(STOP_POLL);
-        since += STOP_POLL;
-        if since < interval {
-            continue;
-        }
-        since = Duration::ZERO;
 
         let Some(now_ms) = beats.now_ms() else {
             continue;
         };
+        if !due(last_ms, now_ms, interval_ms) {
+            continue;
+        }
+        last_ms = now_ms;
 
         match ledger.renew_dispatch(&lease, now_ms) {
             Ok(RenewOutcome::Renewed(renewed)) => lease = renewed,
@@ -524,16 +545,22 @@ mod tests {
     /// A 2s TTL gives a 666ms beat interval (`heartbeat_interval_ms` is
     /// TTL/3), which is comfortably coarser than the 250ms [`STOP_POLL`] the
     /// thread wakes on — so the TTL is chosen against that constant rather
-    /// than the constant being lowered to suit a test. Beats therefore land at
-    /// roughly 750ms, 1500ms, 2250ms and 3000ms, each pushing the expiry two
-    /// seconds out.
+    /// than the constant being lowered to suit a test. [`due`] reads the
+    /// clock, so a beat lands on the first wake at or past 666ms however long
+    /// each wake really takes, and each one pushes the expiry two seconds out.
     ///
-    /// The assertion is at 3500ms. Without a heartbeat the row expired at
-    /// 2000ms and is gone. With one, the last beat before the assertion sets
-    /// expiry to ~5000ms — and the margin is two *consecutive* missed beats,
-    /// which is exactly what a TTL/3 cadence is designed to absorb: even if
-    /// only the 1500ms beat had landed the row is still live at 3500ms. A test
-    /// green on a laptop and red on a loaded box is worse than none.
+    /// The assertion is at 3500ms. With no heartbeat the row expired at
+    /// 2000ms and is gone. With one, the beat before the assertion sets expiry
+    /// about two seconds past it, so the margin is one wake overrunning by
+    /// more than a whole TTL — a stall this test cannot separate from a dead
+    /// process in any case.
+    ///
+    /// This one still sleeps for real, so it reads a true wake under whatever
+    /// load the box is actually under. What it cannot do is *fail* on a box
+    /// that is fast enough, which is why the cadence itself is asserted
+    /// against a driven clock in
+    /// [`a_slow_wake_renews_before_the_lease_expires`] rather than left to
+    /// this test to catch.
     #[test]
     fn the_heartbeat_keeps_a_lease_alive_past_its_own_ttl() {
         // Declared before the lease so it outlives it: dropping a `Lease`
@@ -718,4 +745,16 @@ mod tests {
         );
     }
 
+    /// The cadence boundary, so a renewal cannot slip a whole poll.
+    #[test]
+    fn a_renewal_falls_due_on_elapsed_time() {
+        // One overrunning wake reaches the interval on its own.
+        assert!(due(1_000, 1_900, 666));
+        // The exact boundary renews.
+        assert!(due(1_000, 1_666, 666));
+        // Short of it, nothing is spent on a write that changes nothing.
+        assert!(!due(1_000, 1_665, 666));
+        // A clock that stepped backwards waits rather than renewing forever.
+        assert!(!due(1_000, 900, 666));
+    }
 }

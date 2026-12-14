@@ -122,6 +122,13 @@ impl DispatchLease {
     /// survives two consecutive missed beats. At least 1ms, so a caller that
     /// passes a tiny TTL still gets a usable interval rather than a busy
     /// loop on zero.
+    ///
+    /// The margin is two beats of *elapsed* time, measured on the same clock
+    /// `expires_at_ms` is written from. A caller that times its cadence by
+    /// counting the sleeps it asked for has no margin at all: `thread::sleep`
+    /// promises a floor and no ceiling, so under load the first renewal can
+    /// fall due by count after the expiry has already passed, and
+    /// [`Ledger::renew_dispatch`] refuses an expired row.
     #[must_use]
     pub fn heartbeat_interval_ms(&self) -> u64 {
         (self.ttl_ms / 3).max(1)
