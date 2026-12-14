@@ -272,6 +272,34 @@ fn settle(
     }
 }
 
+/// The clock and the sleep the heartbeat runs on.
+///
+/// Production reads the wall clock and sleeps; a test advances a number. Two
+/// methods rather than `stella_core::retry::Sleeper` because that trait's
+/// `sleep` is `async` and this heartbeat is a plain OS thread, and because
+/// the reading that matters here is the wall clock the lease's expiry is
+/// written from rather than a monotonic `Instant`.
+trait Beats {
+    /// Wall-clock milliseconds, or `None` on a clock before the epoch.
+    fn now_ms(&self) -> Option<u64>;
+
+    /// Wait, so the stop flag is read on a cadence.
+    fn sleep(&self, duration: Duration);
+}
+
+/// The real clock and the real sleep.
+struct SystemBeats;
+
+impl Beats for SystemBeats {
+    fn now_ms(&self) -> Option<u64> {
+        now_ms()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
 /// Renew until told to stop, or until the key is somebody else's.
 ///
 /// A failed renewal is retried on the next beat — a busy SQLite file is not a
@@ -282,7 +310,18 @@ fn settle(
 /// which is `stella_fleet::Fleet::dispatch`'s policy for the same event —
 /// killing a worker mid-flight throws away real work to enforce a lease whose
 /// own documentation calls this overlap the price of not wedging.
-fn beat(path: &Path, mut lease: DispatchLease, stop: &AtomicBool) {
+fn beat(path: &Path, lease: DispatchLease, stop: &AtomicBool) {
+    beat_with(&SystemBeats, path, lease, stop);
+}
+
+/// [`beat`] over an injected clock and sleep.
+///
+/// The seam is what makes the overrun assertable. A test that proves a
+/// renewal survives slow wakes by taking slow wakes has to spend that time,
+/// and a test that spends it on a machine fast enough to pass anyway proves
+/// nothing — which is the shape the witness below had, and why it only ever
+/// failed where nobody could re-run it.
+fn beat_with<B: Beats>(beats: &B, path: &Path, mut lease: DispatchLease, stop: &AtomicBool) {
     let Ok(ledger) = Ledger::open(path) else {
         return;
     };
@@ -290,16 +329,17 @@ fn beat(path: &Path, mut lease: DispatchLease, stop: &AtomicBool) {
     let mut since = Duration::ZERO;
 
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(STOP_POLL);
+        beats.sleep(STOP_POLL);
         since += STOP_POLL;
         if since < interval {
             continue;
         }
         since = Duration::ZERO;
 
-        let Some(now_ms) = now_ms() else {
+        let Some(now_ms) = beats.now_ms() else {
             continue;
         };
+
         match ledger.renew_dispatch(&lease, now_ms) {
             Ok(RenewOutcome::Renewed(renewed)) => lease = renewed,
             Ok(RenewOutcome::Lost(_)) => return,
@@ -320,6 +360,8 @@ pub(super) fn now_ms() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     /// A workspace root with nothing in it — `acquire` creates the ledger it
@@ -584,4 +626,96 @@ mod tests {
 
         assert!(super::super::contention::ledger_claims(root.path(), "4300").is_empty());
     }
+
+    /// A clock a test drives, where every wake costs more than it asked for.
+    ///
+    /// `sleep` spends no real time: it advances the reading by `overrun_ms`
+    /// and stops the loop once the reading reaches `stop_at_ms`, so a run
+    /// that models four seconds of a loaded box takes microseconds.
+    struct SlowBeats {
+        now_ms: Mutex<u64>,
+        overrun_ms: u64,
+        stop_at_ms: u64,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Beats for SlowBeats {
+        fn now_ms(&self) -> Option<u64> {
+            Some(*self.now_ms.lock().expect("the clock is not poisoned"))
+        }
+
+        fn sleep(&self, _duration: Duration) {
+            let mut now = self.now_ms.lock().expect("the clock is not poisoned");
+            *now += self.overrun_ms;
+            if *now >= self.stop_at_ms {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// **Witness.** A wake that overruns its poll still renews in time.
+    ///
+    /// The heartbeat timed its interval by adding [`STOP_POLL`] on each wake,
+    /// so a renewal fell due after a fixed *number* of wakes whatever those
+    /// wakes cost. Here each 250ms wake takes 700ms: three of them reach the
+    /// interval by count at a reading of 2100ms, and the 2000ms lease ended at
+    /// 2000ms. `renew_dispatch` refuses an expired row, the heartbeat takes
+    /// that for a rival and returns, and a peer reads the key as free while
+    /// this loop is still working the issue.
+    ///
+    /// Asked on the clock the expiry is written from, the first wake is
+    /// already past the 666ms interval and renews there, and every wake after
+    /// it does the same — so the row is live at 3500ms, which is what a peer
+    /// polling then has to see.
+    ///
+    /// The readings are synthetic and the base is arbitrary: every expiry in
+    /// the row is written from this clock, so nothing here reads the real one
+    /// and the test cannot flake on a loaded box — the defect it covers.
+    #[test]
+    fn a_slow_wake_renews_before_the_lease_expires() {
+        const BASE_MS: u64 = 1_700_000_000_000;
+        const TTL_MS: u64 = 2_000;
+        const ASSERT_AT_MS: u64 = BASE_MS + 3_500;
+
+        let root = workspace();
+        let path = stella_store::workspace_private_sqlite_path(root.path(), "fleet.db")
+            .expect("a path under the workspace");
+        let ledger = Ledger::open(&path).expect("the ledger opens");
+        let key = issue_claim_key("4314");
+
+        let lease = match ledger
+            .claim_dispatch(&key, PEER, BASE_MS, TTL_MS)
+            .expect("the key is free")
+        {
+            ClaimOutcome::Granted(lease) => lease,
+            ClaimOutcome::Held(_) => panic!("the key was free"),
+        };
+        assert_eq!(lease.heartbeat_interval_ms(), 666, "TTL/3, the cadence");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let beats = SlowBeats {
+            now_ms: Mutex::new(BASE_MS),
+            // Longer than the 250ms asked for, and short of the 666ms
+            // interval, so no single wake can reach it by count.
+            overrun_ms: 700,
+            stop_at_ms: ASSERT_AT_MS,
+            stop: Arc::clone(&stop),
+        };
+
+        beat_with(&beats, &path, lease, &stop);
+
+        let live: Vec<String> = ledger
+            .live_dispatch_claims(ASSERT_AT_MS)
+            .expect("the ledger reads")
+            .into_iter()
+            .map(|claim| format!("{} held by {}", claim.claim_key, claim.owner))
+            .collect();
+        assert_eq!(
+            live,
+            vec![format!("issue:4314 held by {PEER}")],
+            "a wake that overran its poll must still have renewed: a peer \
+             polling at 3500ms takes an issue this loop is working"
+        );
+    }
+
 }
