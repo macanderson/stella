@@ -614,14 +614,14 @@ mod tests {
         assert_eq!(metrics.snapshot().turns_live, 7);
         metrics.emit(&ServeEvent::TurnRefused {
             reason: RefusalReason::AtCapacity,
-            live_turns: 32,
+            live_turns: 128,
         });
         metrics.emit(&ServeEvent::TurnRefused {
             reason: RefusalReason::IdCollision,
-            live_turns: 32,
+            live_turns: 128,
         });
         let snap = metrics.snapshot();
-        assert_eq!(snap.turns_live, 32);
+        assert_eq!(snap.turns_live, 128);
         assert_eq!(snap.turns_refused_capacity_total, 1);
         assert_eq!(snap.turns_refused_collision_total, 1);
     }

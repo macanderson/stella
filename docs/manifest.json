@@ -245,6 +245,11 @@
       "status": "implemented",
       "title": "ADR 0048: An appraisal reads a window of control trials"
     },
+    "adr/0049-the-serve-caps-sit-far-above-one-hosts-load": {
+      "path": "docs/adr/0049-the-serve-caps-sit-far-above-one-hosts-load.md",
+      "status": "implemented",
+      "title": "ADR 0049: The serve caps sit far above one host's load"
+    },
     "agent-monitor-protocol": {
       "path": "docs/spec/agent-monitor-protocol.md",
       "status": "living",

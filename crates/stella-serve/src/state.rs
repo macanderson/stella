@@ -44,24 +44,37 @@ use crate::throttle::TokenBucket;
 /// Ceiling on turns registered at once.
 ///
 /// Every live turn owns an OS thread and a pending-request slot for as long as
-/// the host keeps answering it — so without a cap an authenticated caller could
-/// register turns until the process ran out of threads. 32 concurrent turns is
-/// far past any real host (each one is a whole agentic conversation in flight)
-/// while keeping the thread count bounded by a number an operator can reason
-/// about.
+/// the host keeps answering it. Without a cap, an authenticated caller could
+/// register turns until the process ran out of threads.
+///
+/// 128 puts the backstop well above what one host drives. A host that runs 50
+/// conversations at once, each with a turn in flight, has to fit under it with
+/// room to spare, and a cap of 32 made such a host queue on `429`s. The cost of
+/// a full registry stays small and countable:
+///
+/// - **Threads.** The session thread takes the standard library's default
+///   stack, 2 MiB of address space that Linux commits only as the stack grows.
+///   128 turns reserve about 256 MiB and touch far less. 128 is also a thread
+///   count an operator can check against the host's `ulimit -u` and the
+///   container's pid limit.
+/// - **Frames.** A turn retains at most
+///   [`crate::history::DEFAULT_RETAINED_FRAMES`] frames for replay and queues
+///   at most [`crate::backlog::DEFAULT_MAX_QUEUED_FRAMES`] undelivered ones, so
+///   the frames a full registry can pin grow with this cap and no faster.
 ///
 /// The cap counts registry entries, and a turn that *finished* without ever
 /// being streamed still holds one. On its own that would make this a one-way
-/// latch: 32 abandoned turns would occupy the registry forever and every later
-/// `POST /v1/turns` would be a `429`. [`reclaim_finished_unstreamed`] is what
-/// keeps it a queue — see there for why reclamation is driven by this cap
+/// latch: a registry full of abandoned turns would stay full forever and every
+/// later `POST /v1/turns` would be a `429`. [`reclaim_finished_unstreamed`] is
+/// what keeps it a queue — see there for why reclamation is driven by this cap
 /// rather than by a ceiling of its own.
 ///
 /// This is a const rather than a [`ServeConfig`] field on purpose, matching the
 /// ceilings in `routes.rs`: these are the server's own safety backstops, not
 /// host-tunable policy. A host that could raise the cap could remove it, which
-/// is exactly what it exists to prevent.
-const MAX_LIVE_TURNS: usize = 32;
+/// is exactly what it exists to prevent. `crate::sessions::MAX_SESSIONS` is
+/// sized from this one.
+const MAX_LIVE_TURNS: usize = 128;
 
 /// One registered turn. `pending` answers reverse requests (shared, always
 /// available); `session` is taken exactly once by the SSE stream.
@@ -641,8 +654,8 @@ mod tests {
     /// A host that creates turns and never streams them must not wedge the
     /// server. Filling the registry with finished-unstreamed turns and then
     /// creating one more has to succeed, by reclaiming the oldest — otherwise
-    /// [`MAX_LIVE_TURNS`] is a one-way latch and the 33rd create is a `429`
-    /// forever.
+    /// [`MAX_LIVE_TURNS`] is a one-way latch and the create past it is a
+    /// `429` forever.
     #[test]
     fn a_finished_unstreamed_turn_is_reclaimed_to_admit_a_new_one() {
         let (state, capture) = test_state();

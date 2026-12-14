@@ -194,7 +194,7 @@ A short list. Every item here is a real failure someone has actually hit.
     browser.
   </OptionCard>
   <OptionCard name="Cancel turns you abandon">
-    Each running turn holds an OS thread, and at most 32 can run at once.
+    Each running turn holds an OS thread, and at most 128 can run at once.
     Past that limit you get a 429. `POST /v1/turns/{id}/cancel` shuts a turn
     down cleanly and still reports a final cost.
   </OptionCard>
