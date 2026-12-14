@@ -587,6 +587,9 @@ mod tests {
     /// At the cap, an idle-expired session is evicted (longest idle first) —
     /// and when nothing qualifies, the create is refused instead of taking a
     /// conversation someone is still using.
+    ///
+    /// The fill count is the literal 256 rather than `MAX_SESSIONS`, so the
+    /// test pins the number and fails if the cap moves without it.
     #[test]
     fn the_cap_evicts_expired_idle_sessions_and_otherwise_refuses() {
         let registry = SessionRegistry::new();
@@ -594,13 +597,15 @@ mod tests {
         let budget = || BudgetGuard::new(BudgetMode::Off, None, None);
         // Fill to the cap with a TTL of zero: everything idle is instantly
         // expired, so each create past the cap evicts the longest-idle one.
-        for _ in 0..MAX_SESSIONS {
+        for n in 0..256 {
             assert!(
                 registry
                     .register(Vec::new(), budget(), Duration::ZERO, &observer)
-                    .is_some()
+                    .is_some(),
+                "session {n} of 256 must be admitted"
             );
         }
+        assert_eq!(registry.sessions().len(), 256, "the registry is full");
         assert!(
             registry
                 .register(Vec::new(), budget(), Duration::ZERO, &observer)

@@ -717,13 +717,20 @@ mod tests {
     /// turns refuses the next one rather than dropping a turn out from under a
     /// host that is still using it — and says so, because a 429 storm that
     /// produces no record is one of the four situations #930 names.
+    ///
+    /// The count is a literal on purpose. Looping to `MAX_LIVE_TURNS` would
+    /// pass at any value of the cap, and the number is the claim: 128 live
+    /// turns fit, so a host running 50 conversations at once never queues.
     #[test]
     fn a_registry_full_of_live_turns_refuses_the_next() {
         let (state, capture) = test_state();
-        for _ in 0..MAX_LIVE_TURNS {
-            state
-                .register_turn(|id| Session::start(test_spec(id)))
-                .expect("the registry has room");
+        for n in 0..128 {
+            assert!(
+                state
+                    .register_turn(|id| Session::start(test_spec(id)))
+                    .is_some(),
+                "live turn {n} of 128 must be admitted"
+            );
         }
         assert!(
             state
