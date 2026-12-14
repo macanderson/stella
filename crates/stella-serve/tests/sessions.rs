@@ -322,17 +322,22 @@ async fn fifty_sessions_each_hold_a_live_turn_at_once() {
     }
     // Every turn is still live: none was refused, and none settled to make
     // room for a later one.
-    for (session_id, turn_id) in &live {
+    for (i, (session_id, turn_id)) in live.iter().enumerate() {
         let session = get_session(addr, session_id).await;
         assert_eq!(
             session["live_turn"],
             turn_id.as_str(),
-            "session {session_id} must still hold its live turn"
+            "session {i} of 50 must still hold its live turn"
         );
     }
     for (_, turn_id) in &live {
-        let (status, _) =
-            post_json(addr, &format!("/v1/turns/{turn_id}/cancel"), Some(TOKEN), "").await;
+        let (status, _) = post_json(
+            addr,
+            &format!("/v1/turns/{turn_id}/cancel"),
+            Some(TOKEN),
+            "",
+        )
+        .await;
         assert!(status.contains("200"), "cleanup cancel: {status}");
     }
 }
