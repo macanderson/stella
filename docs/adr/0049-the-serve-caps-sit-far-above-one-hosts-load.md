@@ -53,13 +53,12 @@ Nothing else in the crate is sized to the old caps:
 
 - The reverse-request table (`Pending`) belongs to one turn. It is not a
   shared table with a slot per turn.
-- The frame channel is unbounded. Each turn bounds its replay ring with
-  `history::DEFAULT_RETAINED_FRAMES`. It caps its queue of droppable frames
-  with `backlog::DEFAULT_MAX_QUEUED_FRAMES`. Frames the host must see, such
-  as reverse requests and the terminal frame, bypass that cap, and the
-  protocol limits them instead: a reverse request parks the turn until it
-  is answered. All of this is per turn, so the memory it pins grows with the
-  cap and no faster.
+- The frame channel is unbounded. Each turn caps its replay ring with
+  `history::DEFAULT_RETAINED_FRAMES`. It caps the frames it may drop with
+  `backlog::DEFAULT_MAX_QUEUED_FRAMES`. Some frames the host must see. Those
+  skip the cap. The protocol keeps them few: a turn waits on each reverse
+  request until the host answers it. All of this is per turn. So the memory
+  grows with the cap and no faster.
 - The throttle has one token bucket, for `401` answers. It does not count
   turns.
 - Reclamation runs off the cap itself, so it needs no number of its own.
@@ -83,7 +82,7 @@ this decision does not add.
   the server's own backstops, not host policy.
 - **No cap.** Rejected. A caller with the token could then create threads
   until the process failed.
-- **A pool of worker threads in place of one thread per turn.** A turn parks
-  on reverse requests for minutes at a time, so a pool would have to be as
-  large as the cap to avoid stalling turns behind each other. It would change
-  the session's threading model and buys nothing at 128.
+- **A pool of threads.** A turn can wait minutes on one reverse request.
+  So the pool would need a thread for each turn, or turns would stall
+  behind each other. That is the same count as now. It gains nothing at
+  128.
