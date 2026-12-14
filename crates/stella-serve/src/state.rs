@@ -58,9 +58,15 @@ use crate::throttle::TokenBucket;
 ///   count an operator can check against the host's `ulimit -u` and the
 ///   container's pid limit.
 /// - **Frames.** A turn retains at most
-///   [`crate::history::DEFAULT_RETAINED_FRAMES`] frames for replay and queues
-///   at most [`crate::backlog::DEFAULT_MAX_QUEUED_FRAMES`] undelivered ones, so
-///   the frames a full registry can pin grow with this cap and no faster.
+///   [`crate::history::DEFAULT_RETAINED_FRAMES`] frames for replay, a ring
+///   that drops its oldest frame to make room. Its queue of undelivered
+///   frames is capped at [`crate::backlog::DEFAULT_MAX_QUEUED_FRAMES`] for
+///   droppable frames only. A frame the host must see is queued past that
+///   cap: a reverse request, the terminal frame, or a hold or release ack.
+///   The protocol limits those rather than the cap. A reverse request parks
+///   the turn until it is answered, and each ack answers one host action. The
+///   cost is per turn either way, so a full registry's share of it grows with
+///   this cap and no faster.
 ///
 /// The cap counts registry entries, and a turn that *finished* without ever
 /// being streamed still holds one. On its own that would make this a one-way

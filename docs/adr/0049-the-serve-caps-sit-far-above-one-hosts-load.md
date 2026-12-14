@@ -34,9 +34,15 @@ Raise them so the backstop sits far above any one host's load:
   default stack, 2 MiB of address space that Linux commits only as the stack
   grows. 128 turns reserve about 256 MiB and touch far less.
 - `MAX_SESSIONS` is 256, twice the turn cap, as before. A session is idle
-  most of its life. At the engine's default compaction budget of 150,000
-  tokens, a transcript stays under about 600 KB of text, so 256 sessions hold
-  on the order of 150 MB.
+  most of its life. The cap bounds how many transcripts are retained, not
+  their bytes. The system prompt is never compacted, and the 8 MiB request
+  body cap is its only limit, so in the worst case 256 sessions pin about
+  2 GiB of system prompts alone. A session with a live turn also holds a
+  clone of its history until the turn settles. In a typical case, compaction
+  holds a transcript near the default budget of 150,000 estimated tokens.
+  At about four bytes a token that is about 600 KB, or on the order of
+  150 MB for 256 sessions. That figure is an estimate, not a ceiling,
+  because compaction counts estimated tokens rather than bytes.
 
 Tests pin both numbers as literals, so a later change to either has to change
 a test too.
@@ -47,10 +53,13 @@ Nothing else in the crate is sized to the old caps:
 
 - The reverse-request table (`Pending`) belongs to one turn. It is not a
   shared table with a slot per turn.
-- The frame channel is unbounded. Each turn bounds its own queue with
-  `backlog::DEFAULT_MAX_QUEUED_FRAMES` and its replay ring with
-  `history::DEFAULT_RETAINED_FRAMES`. Both are per turn, so the memory they
-  pin grows with the cap and no faster.
+- The frame channel is unbounded. Each turn bounds its replay ring with
+  `history::DEFAULT_RETAINED_FRAMES`. It caps its queue of droppable frames
+  with `backlog::DEFAULT_MAX_QUEUED_FRAMES`. Frames the host must see, such
+  as reverse requests and the terminal frame, bypass that cap, and the
+  protocol limits them instead: a reverse request parks the turn until it
+  is answered. All of this is per turn, so the memory it pins grows with the
+  cap and no faster.
 - The throttle has one token bucket, for `401` answers. It does not count
   turns.
 - Reclamation runs off the cap itself, so it needs no number of its own.
@@ -63,7 +72,10 @@ Nothing else in the crate is sized to the old caps:
 
 A full server holds four times the threads it could before. An operator who
 runs `stella-serve` in a container with a tight pid limit or memory limit
-should leave room for 128 session threads and 256 transcripts.
+should leave room for 128 session threads and 256 transcripts. Size memory
+from the worst case above when the host's system prompts are large. Bounding
+retained bytes directly would need a separate budget on admission, which
+this decision does not add.
 
 ## Alternatives
 

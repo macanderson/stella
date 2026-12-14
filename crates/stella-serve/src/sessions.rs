@@ -90,14 +90,21 @@ use crate::session::{SettleHook, TurnSettlement};
 /// Ceiling on retained sessions.
 ///
 /// Each one holds a full transcript in memory, so the cap bounds the *count*
-/// of transcripts an authenticated caller can pin. The engine's compaction
-/// bounds each one's size. At the default `compaction_budget_tokens` of
-/// 150,000, a transcript compacts before it passes about 600 KB of text (at
-/// roughly four bytes a token), so 256 retained sessions hold on the order of
-/// 150 MB. A turn runs on a clone of the history, so a session with a live turn
-/// holds a second copy until the turn settles. A caller may raise the
-/// compaction budget per turn, up to the operator ceiling in
-/// `engine_overrides.rs`, and that raises the per-session figure with it.
+/// of transcripts an authenticated caller can pin. Nothing here bounds their
+/// bytes, so an operator sizes memory from both cases below:
+///
+/// - **Worst case.** The system prompt is kept verbatim and never compacted,
+///   and the only limit on it is the 8 MiB request body cap in `http.rs`. So
+///   256 sessions can pin about 2 GiB of system prompts alone. Each turn's
+///   input is held to the same body cap. A turn runs on a clone of the
+///   history, so a session with a live turn holds a second copy until the
+///   turn settles, and up to `MAX_LIVE_TURNS` sessions can do that at once.
+/// - **Typical case, an estimate.** Compaction bounds the *estimated tokens*
+///   in a transcript, not its bytes. At the default `compaction_budget_tokens`
+///   of 150,000, and at about four bytes a token for English prose, a
+///   transcript compacts near 600 KB, so 256 sessions hold on the order of
+///   150 MB. Content with more bytes per token, or a higher per-turn
+///   compaction budget, raises that figure.
 ///
 /// A `const` rather than a config field for the same reason as `MAX_LIVE_TURNS`:
 /// a host that could raise the cap could remove it. 256 is twice the live-turn
