@@ -272,6 +272,54 @@ fn settle(
     }
 }
 
+/// The clock and the sleep the heartbeat runs on.
+///
+/// Production reads the wall clock and sleeps; a test advances a number. Two
+/// methods rather than `stella_core::retry::Sleeper` because that trait's
+/// `sleep` is `async` and this heartbeat is a plain OS thread, and because
+/// the reading that matters here is the wall clock the lease's expiry is
+/// written from rather than a monotonic `Instant`.
+trait Beats {
+    /// Wall-clock milliseconds, or `None` on a clock before the epoch.
+    fn now_ms(&self) -> Option<u64>;
+
+    /// Wait, so the stop flag is read on a cadence.
+    fn sleep(&self, duration: Duration);
+}
+
+/// The real clock and the real sleep.
+struct SystemBeats;
+
+impl Beats for SystemBeats {
+    fn now_ms(&self) -> Option<u64> {
+        now_ms()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// Whether a renewal is due, read off the clock the expiry is written from.
+///
+/// [`beat_with`] wakes on [`STOP_POLL`] so it can see the stop flag promptly,
+/// and the obvious way to time the renewal off that is to add `STOP_POLL` on
+/// each wake. That counts the sleeps it asked for, not the time they took.
+/// `thread::sleep` promises a floor and no ceiling, so on a box running a
+/// whole test suite — or any machine under real load — each 250ms wake can
+/// take much longer, and a renewal timed by wake count then lands after the
+/// lease it renews has already expired. `renew_dispatch` refuses an expired
+/// row, so that late beat comes back [`RenewOutcome::Lost`] and the heartbeat
+/// returns: a live loop gives up the issue it is working, `live_dispatch_claims`
+/// shows the key free, and a second loop takes it. That is the collision the
+/// lease exists to stop, and a busy machine is where real turns run.
+///
+/// Subtracting two readings of that one clock costs nothing and holds under
+/// any scheduling delay: the first wake at or past the interval renews.
+fn due(last_ms: u64, now_ms: u64, interval_ms: u64) -> bool {
+    now_ms.saturating_sub(last_ms) >= interval_ms
+}
+
 /// Renew until told to stop, or until the key is somebody else's.
 ///
 /// A failed renewal is retried on the next beat — a busy SQLite file is not a
@@ -282,24 +330,37 @@ fn settle(
 /// which is `stella_fleet::Fleet::dispatch`'s policy for the same event —
 /// killing a worker mid-flight throws away real work to enforce a lease whose
 /// own documentation calls this overlap the price of not wedging.
-fn beat(path: &Path, mut lease: DispatchLease, stop: &AtomicBool) {
+fn beat(path: &Path, lease: DispatchLease, stop: &AtomicBool) {
+    beat_with(&SystemBeats, path, lease, stop);
+}
+
+/// [`beat`] over an injected clock and sleep.
+///
+/// The seam is what makes the overrun assertable. A test that proves a
+/// renewal survives slow wakes by taking slow wakes has to spend that time,
+/// and a test that spends it on a machine fast enough to pass anyway proves
+/// nothing — which is the shape the witness below had, and why it only ever
+/// failed where nobody could re-run it.
+fn beat_with<B: Beats>(beats: &B, path: &Path, mut lease: DispatchLease, stop: &AtomicBool) {
     let Ok(ledger) = Ledger::open(path) else {
         return;
     };
-    let interval = Duration::from_millis(lease.heartbeat_interval_ms());
-    let mut since = Duration::ZERO;
+    let interval_ms = lease.heartbeat_interval_ms();
+    // The grant's own reading, on the clock its expiry is measured in, so the
+    // first interval is counted from when the key was actually taken.
+    let mut last_ms = lease.acquired_at_ms;
 
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(STOP_POLL);
-        since += STOP_POLL;
-        if since < interval {
-            continue;
-        }
-        since = Duration::ZERO;
+        beats.sleep(STOP_POLL);
 
-        let Some(now_ms) = now_ms() else {
+        let Some(now_ms) = beats.now_ms() else {
             continue;
         };
+        if !due(last_ms, now_ms, interval_ms) {
+            continue;
+        }
+        last_ms = now_ms;
+
         match ledger.renew_dispatch(&lease, now_ms) {
             Ok(RenewOutcome::Renewed(renewed)) => lease = renewed,
             Ok(RenewOutcome::Lost(_)) => return,
@@ -320,6 +381,8 @@ pub(super) fn now_ms() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     /// A workspace root with nothing in it — `acquire` creates the ledger it
@@ -477,32 +540,41 @@ mod tests {
     /// only way to cover the case that matters — a turn longer than the TTL,
     /// which for a real `stella run` is the normal case.
     ///
-    /// # The numbers, and why they survive a loaded CI box
+    /// # The numbers, and the margin they leave
     ///
-    /// A 2s TTL gives a 666ms beat interval (`heartbeat_interval_ms` is
-    /// TTL/3), which is comfortably coarser than the 250ms [`STOP_POLL`] the
-    /// thread wakes on — so the TTL is chosen against that constant rather
-    /// than the constant being lowered to suit a test. Beats therefore land at
-    /// roughly 750ms, 1500ms, 2250ms and 3000ms, each pushing the expiry two
-    /// seconds out.
+    /// A 6s TTL gives a 2s beat interval (`heartbeat_interval_ms` is TTL/3),
+    /// which is far coarser than the 250ms [`STOP_POLL`] the thread wakes on —
+    /// so the TTL is chosen against that constant rather than the constant
+    /// being lowered to suit a test. [`due`] reads the clock, so a beat lands
+    /// on the first wake at or past 2s however long each wake really takes,
+    /// and each one pushes the expiry six seconds out. The assertion is at 8s,
+    /// past the TTL, which is the case being covered.
     ///
-    /// The assertion is at 3500ms. Without a heartbeat the row expired at
-    /// 2000ms and is gone. With one, the last beat before the assertion sets
-    /// expiry to ~5000ms — and the margin is two *consecutive* missed beats,
-    /// which is exactly what a TTL/3 cadence is designed to absorb: even if
-    /// only the 1500ms beat had landed the row is still live at 3500ms. A test
-    /// green on a laptop and red on a loaded box is worse than none.
+    /// **The margin is the TTL less the interval: 4s.** Two renewals are
+    /// `interval + stall` apart, and the row dies when that passes the TTL, so
+    /// the stall that kills this test is 4s rather than a whole TTL. At the
+    /// earlier 2s TTL that stall was 1334ms — inside what a box running the
+    /// whole suite does, which is how a release write-back came to fail on
+    /// this test. Widening the TTL moves the number and does not remove it: no
+    /// test that asserts a real heartbeat kept a real lease can separate a
+    /// starved thread from a broken one.
+    ///
+    /// Which is why it is not the cadence's witness. This one sleeps for real,
+    /// so it covers a real thread, a real sleep and a real SQLite renewal end
+    /// to end. The cadence itself is asserted against a driven clock in
+    /// [`a_slow_wake_renews_before_the_lease_expires`], which cannot flake at
+    /// all, and that is the test a regression has to get past.
     #[test]
     fn the_heartbeat_keeps_a_lease_alive_past_its_own_ttl() {
         // Declared before the lease so it outlives it: dropping a `Lease`
         // joins the beat thread and writes to the ledger underneath.
         let root = workspace();
-        let ttl = Duration::from_millis(2_000);
+        let ttl = Duration::from_millis(6_000);
 
         let held = acquire_with(root.path(), "4314", PEER, ttl);
         assert!(matches!(held, Claim::Granted(_)), "the key was free");
 
-        std::thread::sleep(Duration::from_millis(3_500));
+        std::thread::sleep(Duration::from_millis(8_000));
 
         // Through the claim-time reader, which filters on liveness
         // (`live_dispatch_claims`) — so this asserts what a *peer* would see
@@ -583,5 +655,109 @@ mod tests {
         assert!(matches!(ours, Claim::Granted(_)));
 
         assert!(super::super::contention::ledger_claims(root.path(), "4300").is_empty());
+    }
+
+    /// A clock a test drives, where every wake costs more than it asked for.
+    ///
+    /// `sleep` spends no real time: it advances the reading by `overrun_ms`
+    /// and stops the loop once the reading reaches `stop_at_ms`, so a run
+    /// that models four seconds of a loaded box takes microseconds.
+    struct SlowBeats {
+        now_ms: Mutex<u64>,
+        overrun_ms: u64,
+        stop_at_ms: u64,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Beats for SlowBeats {
+        fn now_ms(&self) -> Option<u64> {
+            Some(*self.now_ms.lock().expect("the clock is not poisoned"))
+        }
+
+        fn sleep(&self, _duration: Duration) {
+            let mut now = self.now_ms.lock().expect("the clock is not poisoned");
+            *now += self.overrun_ms;
+            if *now >= self.stop_at_ms {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// **Witness.** A wake that overruns its poll still renews in time.
+    ///
+    /// The heartbeat timed its interval by adding [`STOP_POLL`] on each wake,
+    /// so a renewal fell due after a fixed *number* of wakes whatever those
+    /// wakes cost. Here each 250ms wake takes 700ms: three of them reach the
+    /// interval by count at a reading of 2100ms, and the 2000ms lease ended at
+    /// 2000ms. `renew_dispatch` refuses an expired row, the heartbeat takes
+    /// that for a rival and returns, and a peer reads the key as free while
+    /// this loop is still working the issue.
+    ///
+    /// Asked on the clock the expiry is written from, the first wake is
+    /// already past the 666ms interval and renews there, and every wake after
+    /// it does the same — so the row is live at 3500ms, which is what a peer
+    /// polling then has to see.
+    ///
+    /// The readings are synthetic and the base is arbitrary: every expiry in
+    /// the row is written from this clock, so nothing here reads the real one
+    /// and the test cannot flake on a loaded box — the defect it covers.
+    #[test]
+    fn a_slow_wake_renews_before_the_lease_expires() {
+        const BASE_MS: u64 = 1_700_000_000_000;
+        const TTL_MS: u64 = 2_000;
+        const ASSERT_AT_MS: u64 = BASE_MS + 3_500;
+
+        let root = workspace();
+        let path = stella_store::workspace_private_sqlite_path(root.path(), "fleet.db")
+            .expect("a path under the workspace");
+        let ledger = Ledger::open(&path).expect("the ledger opens");
+        let key = issue_claim_key("4314");
+
+        let lease = match ledger
+            .claim_dispatch(&key, PEER, BASE_MS, TTL_MS)
+            .expect("the key is free")
+        {
+            ClaimOutcome::Granted(lease) => lease,
+            ClaimOutcome::Held(_) => panic!("the key was free"),
+        };
+        assert_eq!(lease.heartbeat_interval_ms(), 666, "TTL/3, the cadence");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let beats = SlowBeats {
+            now_ms: Mutex::new(BASE_MS),
+            // Longer than the 250ms asked for, and short of the 666ms
+            // interval, so no single wake can reach it by count.
+            overrun_ms: 700,
+            stop_at_ms: ASSERT_AT_MS,
+            stop: Arc::clone(&stop),
+        };
+
+        beat_with(&beats, &path, lease, &stop);
+
+        let live: Vec<String> = ledger
+            .live_dispatch_claims(ASSERT_AT_MS)
+            .expect("the ledger reads")
+            .into_iter()
+            .map(|claim| format!("{} held by {}", claim.claim_key, claim.owner))
+            .collect();
+        assert_eq!(
+            live,
+            vec![format!("issue:4314 held by {PEER}")],
+            "a wake that overran its poll must still have renewed: a peer \
+             polling at 3500ms takes an issue this loop is working"
+        );
+    }
+
+    /// The cadence boundary, so a renewal cannot slip a whole poll.
+    #[test]
+    fn a_renewal_falls_due_on_elapsed_time() {
+        // One overrunning wake reaches the interval on its own.
+        assert!(due(1_000, 1_900, 666));
+        // The exact boundary renews.
+        assert!(due(1_000, 1_666, 666));
+        // Short of it, nothing is spent on a write that changes nothing.
+        assert!(!due(1_000, 1_665, 666));
+        // A clock that stepped backwards waits rather than renewing forever.
+        assert!(!due(1_000, 900, 666));
     }
 }
