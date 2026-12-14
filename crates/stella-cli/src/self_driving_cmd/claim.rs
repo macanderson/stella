@@ -540,38 +540,41 @@ mod tests {
     /// only way to cover the case that matters — a turn longer than the TTL,
     /// which for a real `stella run` is the normal case.
     ///
-    /// # The numbers, and why they survive a loaded CI box
+    /// # The numbers, and the margin they leave
     ///
-    /// A 2s TTL gives a 666ms beat interval (`heartbeat_interval_ms` is
-    /// TTL/3), which is comfortably coarser than the 250ms [`STOP_POLL`] the
-    /// thread wakes on — so the TTL is chosen against that constant rather
-    /// than the constant being lowered to suit a test. [`due`] reads the
-    /// clock, so a beat lands on the first wake at or past 666ms however long
-    /// each wake really takes, and each one pushes the expiry two seconds out.
+    /// A 6s TTL gives a 2s beat interval (`heartbeat_interval_ms` is TTL/3),
+    /// which is far coarser than the 250ms [`STOP_POLL`] the thread wakes on —
+    /// so the TTL is chosen against that constant rather than the constant
+    /// being lowered to suit a test. [`due`] reads the clock, so a beat lands
+    /// on the first wake at or past 2s however long each wake really takes,
+    /// and each one pushes the expiry six seconds out. The assertion is at 8s,
+    /// past the TTL, which is the case being covered.
     ///
-    /// The assertion is at 3500ms. With no heartbeat the row expired at
-    /// 2000ms and is gone. With one, the beat before the assertion sets expiry
-    /// about two seconds past it, so the margin is one wake overrunning by
-    /// more than a whole TTL — a stall this test cannot separate from a dead
-    /// process in any case.
+    /// **The margin is the TTL less the interval: 4s.** Two renewals are
+    /// `interval + stall` apart, and the row dies when that passes the TTL, so
+    /// the stall that kills this test is 4s rather than a whole TTL. At the
+    /// earlier 2s TTL that stall was 1334ms — inside what a box running the
+    /// whole suite does, which is how a release write-back came to fail on
+    /// this test. Widening the TTL moves the number and does not remove it: no
+    /// test that asserts a real heartbeat kept a real lease can separate a
+    /// starved thread from a broken one.
     ///
-    /// This one still sleeps for real, so it reads a true wake under whatever
-    /// load the box is actually under. What it cannot do is *fail* on a box
-    /// that is fast enough, which is why the cadence itself is asserted
-    /// against a driven clock in
-    /// [`a_slow_wake_renews_before_the_lease_expires`] rather than left to
-    /// this test to catch.
+    /// Which is why it is not the cadence's witness. This one sleeps for real,
+    /// so it covers a real thread, a real sleep and a real SQLite renewal end
+    /// to end. The cadence itself is asserted against a driven clock in
+    /// [`a_slow_wake_renews_before_the_lease_expires`], which cannot flake at
+    /// all, and that is the test a regression has to get past.
     #[test]
     fn the_heartbeat_keeps_a_lease_alive_past_its_own_ttl() {
         // Declared before the lease so it outlives it: dropping a `Lease`
         // joins the beat thread and writes to the ledger underneath.
         let root = workspace();
-        let ttl = Duration::from_millis(2_000);
+        let ttl = Duration::from_millis(6_000);
 
         let held = acquire_with(root.path(), "4314", PEER, ttl);
         assert!(matches!(held, Claim::Granted(_)), "the key was free");
 
-        std::thread::sleep(Duration::from_millis(3_500));
+        std::thread::sleep(Duration::from_millis(8_000));
 
         // Through the claim-time reader, which filters on liveness
         // (`live_dispatch_claims`) — so this asserts what a *peer* would see
