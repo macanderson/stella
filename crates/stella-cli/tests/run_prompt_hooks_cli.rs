@@ -5,7 +5,7 @@
 //! `UserPromptSubmit` hook can add context to the prompt the way a Claude
 //! Code hook does.
 //!
-//! Claude Code, Stella's REPL and its deck fire `SessionStart` before the
+//! Claude Code, Stella's interactive mode and its deck fire `SessionStart` before the
 //! first `UserPromptSubmit`. A recorder that sees a prompt before its session
 //! opens has no session to file it under. A hook that answers with
 //! `hookSpecificOutput.additionalContext` hands the model text to read beside

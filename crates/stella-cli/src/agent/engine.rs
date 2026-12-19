@@ -329,24 +329,38 @@ async fn session_start_hook_context(
     (!outcome.output.is_empty()).then_some(outcome.output)
 }
 
-/// Ceiling on hook-contributed session context, in chars (~1k tokens). Every
-/// other system-prompt section carries a budget (memories 16k, exploration
-/// index 2k, records 2k); this one had none, so a hook that cats a log file
-/// silently inflated every model call for the whole session — inside the
-/// cached prefix, where the write premium re-bills it on any miss.
-pub(crate) const SESSION_HOOK_CONTEXT_BUDGET_CHARS: usize = 4_000;
+/// Ceiling on hook-contributed session context, in chars (~2.5k tokens), the
+/// truncation marker included. Every other system-prompt section carries a
+/// budget (memories 16k, exploration index 2k, records 2k); this one had none,
+/// so a hook that cats a log file silently inflated every model call for the
+/// whole session — inside the cached prefix, where the write premium re-bills
+/// it on any miss.
+///
+/// The number is Claude Code's cap on the text a hook adds for the model. A
+/// prompt hook's text has the same cap
+/// ([`stella_core::hooks::decision::PROMPT_CONTEXT_BUDGET_CHARS`]). It was
+/// 4,000 here, so a hook written for Claude Code lost the rest of its text.
+/// Oxagen's recorder sends up to the cap. A protocol value, not a measurement.
+pub(crate) const SESSION_HOOK_CONTEXT_BUDGET_CHARS: usize = 10_000;
+
+/// The line that ends a cut `SessionStart` context. It counts toward
+/// [`SESSION_HOOK_CONTEXT_BUDGET_CHARS`], so a cut context is never longer
+/// than the cap.
+const SESSION_HOOK_CONTEXT_TRUNCATED: &str =
+    "\n[… SessionStart hook output truncated at the session-context budget …]";
 
 /// Head-clamp hook output to [`SESSION_HOOK_CONTEXT_BUDGET_CHARS`] with a
 /// visible marker — the same posture as every other budgeted prompt section:
-/// the truncation is stated in-band, never silent.
+/// the truncation is stated in-band, never silent. Output at the cap passes
+/// whole. Longer output keeps its head and ends with the marker, and the two
+/// together fill the cap exactly.
 pub(crate) fn clamp_hook_context(context: &str) -> String {
-    let mut kept: String = context
-        .chars()
-        .take(SESSION_HOOK_CONTEXT_BUDGET_CHARS)
-        .collect();
-    if kept.chars().count() < context.chars().count() {
-        kept.push_str("\n[… SessionStart hook output truncated at the session-context budget …]");
+    if context.chars().count() <= SESSION_HOOK_CONTEXT_BUDGET_CHARS {
+        return context.to_string();
     }
+    let room = SESSION_HOOK_CONTEXT_BUDGET_CHARS - SESSION_HOOK_CONTEXT_TRUNCATED.chars().count();
+    let mut kept: String = context.chars().take(room).collect();
+    kept.push_str(SESSION_HOOK_CONTEXT_TRUNCATED);
     kept
 }
 
@@ -376,7 +390,7 @@ pub(crate) async fn with_session_hook_context_for(
 /// What `SessionStart` hooks printed for one session. It is captured when the
 /// session begins and appended to the system prompt once that prompt exists.
 ///
-/// `stella run` needs the two halves apart. Claude Code, the REPL and the
+/// `stella run` needs the two halves apart. Claude Code, interactive mode and the
 /// deck each fire `SessionStart` before the first `UserPromptSubmit`, so a
 /// recorder sees the session open before its first prompt. `stella run`
 /// cannot assemble its system prompt that early, because the prompt reads the

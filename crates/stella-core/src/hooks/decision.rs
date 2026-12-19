@@ -258,13 +258,16 @@ fn claude_code_prompt_context(value: &Value) -> PromptContext {
 pub const PROMPT_CONTEXT_BUDGET_CHARS: usize = 10_000;
 
 /// The in-band line that ends a clamped prompt context, so the model reads a
-/// cut context as cut rather than as whole.
+/// cut context as cut rather than as whole. It counts against
+/// [`PROMPT_CONTEXT_BUDGET_CHARS`].
 pub const PROMPT_CONTEXT_TRUNCATED: &str =
     "\n[… UserPromptSubmit hook context truncated at 10,000 characters …]";
 
 /// Join a chain's contexts in hook order, a blank line between each, and
-/// clamp the whole to [`PROMPT_CONTEXT_BUDGET_CHARS`]. `None` when no hook
-/// added any.
+/// clamp the whole to [`PROMPT_CONTEXT_BUDGET_CHARS`]. A cut context keeps
+/// its head and ends with [`PROMPT_CONTEXT_TRUNCATED`], and the two together
+/// fill the cap exactly, so no context is ever longer than the cap. `None`
+/// when no hook added any.
 fn fold_prompt_contexts(contexts: &[String]) -> Option<String> {
     if contexts.is_empty() {
         return None;
@@ -273,7 +276,8 @@ fn fold_prompt_contexts(contexts: &[String]) -> Option<String> {
     if joined.chars().count() <= PROMPT_CONTEXT_BUDGET_CHARS {
         return Some(joined);
     }
-    let mut kept: String = joined.chars().take(PROMPT_CONTEXT_BUDGET_CHARS).collect();
+    let room = PROMPT_CONTEXT_BUDGET_CHARS - PROMPT_CONTEXT_TRUNCATED.chars().count();
+    let mut kept: String = joined.chars().take(room).collect();
     kept.push_str(PROMPT_CONTEXT_TRUNCATED);
     Some(kept)
 }
@@ -318,7 +322,13 @@ pub enum HookEvaluationFailure {
 }
 
 /// The folded result of running one event's decision-aware hooks.
+///
+/// `#[non_exhaustive]`: only [`run_decision_hooks`] builds one, and a caller
+/// reads its fields. A crate outside this one cannot write a struct literal
+/// of it or match it without `..`, so a field added for one event, as
+/// [`Self::prompt_context`] was, breaks no caller that does not read it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct DecisionRun {
     /// The chain's folded decision — never `Modify` (modifications fold
     /// into [`Self::rewritten_input`] / [`Self::modify_payload`] and the
@@ -1130,10 +1140,18 @@ mod tests {
         ])
         .await;
         let context = run.prompt_context.expect("the chain added context");
+        assert_eq!(
+            context.chars().count(),
+            PROMPT_CONTEXT_BUDGET_CHARS,
+            "the marker fits inside the cap"
+        );
         let kept = context
             .strip_suffix(PROMPT_CONTEXT_TRUNCATED)
             .expect("a cut context ends with the marker");
-        assert_eq!(kept.chars().count(), PROMPT_CONTEXT_BUDGET_CHARS);
+        assert_eq!(
+            kept.chars().count(),
+            PROMPT_CONTEXT_BUDGET_CHARS - PROMPT_CONTEXT_TRUNCATED.chars().count()
+        );
         assert!(kept.starts_with(&half), "the head is kept");
 
         let at_cap = "é".repeat(PROMPT_CONTEXT_BUDGET_CHARS);

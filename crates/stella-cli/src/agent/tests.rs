@@ -1325,10 +1325,29 @@ fn session_hook_context_is_clamped_with_a_visible_marker() {
     let big = "x".repeat(crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS + 500);
     let clamped = crate::agent::clamp_hook_context(&big);
     assert!(clamped.contains("hook output truncated"));
-    assert!(
-        clamped.chars().count() < crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS + 200,
-        "the clamp bounds the section, not the hook's appetite"
+    assert_eq!(
+        clamped.chars().count(),
+        crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS,
+        "the clamp bounds the section, marker included, not the hook's appetite"
     );
+
+    let at_cap = "é".repeat(crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS);
+    assert_eq!(crate::agent::clamp_hook_context(&at_cap), at_cap);
+}
+
+/// A `SessionStart` hook keeps as much text as Claude Code lets it add, so a
+/// hook written for Claude Code is not cut short here. At 4,000 characters,
+/// a 6,000-character answer lost its last third.
+#[test]
+fn session_hook_context_keeps_claude_codes_ten_thousand_characters() {
+    assert_eq!(crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS, 10_000);
+    assert_eq!(
+        crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS,
+        stella_core::hooks::decision::PROMPT_CONTEXT_BUDGET_CHARS,
+        "both hook contexts are held to the one cap"
+    );
+    let steering = "s".repeat(6_000);
+    assert_eq!(crate::agent::clamp_hook_context(&steering), steering);
 }
 
 /// **Witness for #4700.** A non-deck door (`stella run`, the plain

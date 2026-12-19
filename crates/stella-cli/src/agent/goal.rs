@@ -148,7 +148,7 @@ pub(crate) async fn run_raw_one_shot(
     };
     presence.print_id();
     // The session opens before its first prompt is judged, in the order
-    // Claude Code, the REPL and the deck already fire the two events, so a
+    // Claude Code, interactive mode and the deck already fire the two events, so a
     // recorder sees `SessionStart` first. Fired once the session is announced,
     // so the payload carries its id. What the hooks print is held until the
     // system prompt exists, further down, and appended there unchanged.
