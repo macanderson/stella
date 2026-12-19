@@ -28,7 +28,9 @@
 //!     prompt, before any turn exists. Fired **host-side**, on
 //!     [`HookEvent::SessionStart`]'s own terms: this module only declares
 //!     the event and its payload. A `deny` rejects the prompt with the
-//!     hook's reason; a `modify` may rewrite the prompt text.
+//!     hook's reason; a `modify` may rewrite the prompt text; Claude Code's
+//!     `hookSpecificOutput.additionalContext` adds text for the model to
+//!     read beside the prompt ([`decision::DecisionRun::prompt_context`]).
 //!   - [`HookEvent::SubagentStart`] / [`HookEvent::SubagentStop`] — run
 //!     around a child turn (`stella_core::subagent::run_sub_agent`).
 //!     Observe-only: nothing here vetoes or rewrites the child, mirroring

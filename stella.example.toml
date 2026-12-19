@@ -291,6 +291,16 @@ matcher = "write_file"
   type = "command"
   command = "./scripts/fmt-on-write.sh"
 
+# UserPromptSubmit runs before each prompt becomes a turn, always after the
+# session's SessionStart. It may refuse the prompt, rewrite it, or print Claude
+# Code's {"hookSpecificOutput":{"hookEventName":"UserPromptSubmit",
+# "additionalContext":"…"}} to hand the model text beside the prompt. That text
+# opens the user turn ahead of the prompt and never touches the system prompt.
+[[hooks.UserPromptSubmit]]
+  [[hooks.UserPromptSubmit.hooks]]
+  type = "command"
+  command = "./scripts/prompt-context.sh"
+
 
 # -----------------------------------------------------------------------------
 # MCP — external tool servers

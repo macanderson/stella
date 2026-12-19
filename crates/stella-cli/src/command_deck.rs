@@ -1770,9 +1770,13 @@ pub async fn run_deck_session(
         // there was one) — the same text about to become this turn's
         // user message below. A deny declines the turn and returns the deck
         // to idle exactly like a `Handled` command above; a `modify` rewrites
-        // `prompt` in place.
-        let prompt = match agent::user_prompt_submit_hook(cfg, &prompt).await {
-            Ok(prompt) => prompt,
+        // `prompt` in place, and any context the hooks added rides ahead of
+        // the prompt's message below.
+        let (prompt, prompt_context) = match agent::user_prompt_submit_hook(cfg, &prompt).await {
+            Ok(submitted) => {
+                let context = submitted.context_message();
+                (submitted.text, context)
+            }
             Err(reason) => {
                 let _ = in_tx.send(Inbound::Event {
                     agent: LEAD.to_string(),
@@ -1827,6 +1831,9 @@ pub async fn run_deck_session(
         }
         recall.note_invoked_skill(invoked_skill);
         let turn_base = messages.len();
+        // The prompt hooks' context opens the turn, after `turn_base`, so a
+        // cancelled turn erases it with the prompt.
+        messages.extend(prompt_context);
         // Attach any media files the prompt names (including `⌃V`
         // clipboard images, which arrive as their stored payload path).
         messages.push(crate::attachments::user_message_in(

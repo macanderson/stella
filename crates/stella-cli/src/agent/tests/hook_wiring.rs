@@ -5,7 +5,7 @@
 //! just the core crate's. These tests call the real `HostHookRunner`, which
 //! spawns a real shell. So they run an actual `echo`, not a scripted fake.
 
-use stella_core::hooks::{HookAction, HookMatcher, Hooks};
+use stella_core::hooks::{HookAction, HookMatcher, HookSessionSource, Hooks};
 
 use super::*;
 
@@ -36,6 +36,24 @@ async fn a_configured_session_start_hook_reaches_the_system_prompt() {
     assert!(
         prompt.contains("on-call: bob"),
         "the hook's real stdout must reach the prompt: {prompt:?}"
+    );
+}
+
+/// `stella run` fires `SessionStart` as the session opens and appends what
+/// it printed once the system prompt exists. The bytes it appends are the
+/// ones the one-step form appends: the same header, the same clamp.
+#[tokio::test]
+async fn a_captured_session_start_appends_the_same_bytes_later() {
+    let cfg = cfg_with_session_start_hook("echo 'on-call: bob'");
+
+    let captured = SessionStartContext::fire(&cfg, HookSessionSource::Startup).await;
+    let later = captured.appended_to("BASE PROMPT".to_string());
+    let at_once = with_session_hook_context("BASE PROMPT".to_string(), &cfg).await;
+
+    assert_eq!(later, at_once);
+    assert_eq!(
+        later,
+        format!("BASE PROMPT{SESSION_HOOK_CONTEXT_HEADER}on-call: bob")
     );
 }
 
@@ -74,7 +92,7 @@ async fn no_hooks_configured_leaves_the_submitted_prompt_untouched() {
 
     let prompt = user_prompt_submit_hook(&cfg, "fix the flaky test").await;
 
-    assert_eq!(prompt, Ok("fix the flaky test".to_string()));
+    assert_eq!(prompt, Ok(SubmittedPrompt::as_typed("fix the flaky test")));
 }
 
 /// A `UserPromptSubmit` hook set on a real `Config` fires through the CLI's
@@ -117,7 +135,10 @@ async fn a_modify_decision_rewrites_the_prompt() {
 
     let result = user_prompt_submit_hook(&cfg, "fix the flaky test").await;
 
-    assert_eq!(result, Ok("fix the flaky retry test".to_string()));
+    assert_eq!(
+        result,
+        Ok(SubmittedPrompt::as_typed("fix the flaky retry test"))
+    );
 }
 
 /// A hook that never runs fails closed, the same way `PreToolUse` does.
@@ -142,5 +163,62 @@ async fn an_allowing_hook_leaves_the_prompt_untouched() {
 
     let result = user_prompt_submit_hook(&cfg, "fix the flaky test").await;
 
-    assert_eq!(result, Ok("fix the flaky test".to_string()));
+    assert_eq!(result, Ok(SubmittedPrompt::as_typed("fix the flaky test")));
+}
+
+/// A hook that answers the way a Claude Code hook adds context hands that
+/// context back with the prompt, which stays as typed. Before, the answer
+/// carried no `action`, so it read as informational output and was dropped.
+#[tokio::test]
+async fn a_claude_code_additional_context_comes_back_beside_the_prompt() {
+    let cfg = cfg_with_user_prompt_submit_hook(
+        r#"echo '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Workspace steering: spell it Oxagen."}}'"#,
+    );
+
+    let result = user_prompt_submit_hook(&cfg, "fix the flaky test").await;
+
+    assert_eq!(
+        result,
+        Ok(SubmittedPrompt {
+            text: "fix the flaky test".to_string(),
+            context: Some("Workspace steering: spell it Oxagen.".to_string()),
+        })
+    );
+}
+
+/// The context opens the user turn as its own message, under a fixed
+/// header, and the prompt's message is exactly what was typed. A prompt with
+/// no context opens the turn with the prompt alone, byte for byte the message
+/// it always was.
+#[test]
+fn the_context_message_goes_ahead_of_the_prompt_as_typed() {
+    let root = std::path::Path::new("/w");
+    let submitted = SubmittedPrompt {
+        text: "fix the flaky test".to_string(),
+        context: Some("Workspace steering: spell it Oxagen.".to_string()),
+    };
+
+    let messages = submitted.messages_in(root);
+
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].role, stella_protocol::MessageRole::User);
+    assert_eq!(
+        messages[0].content,
+        "Prompt context (from UserPromptSubmit hooks):\nWorkspace steering: spell it Oxagen."
+    );
+    assert!(is_prompt_hook_context(&messages[0]));
+    assert_eq!(
+        messages[1],
+        crate::attachments::user_message_in("fix the flaky test", root)
+    );
+    assert!(!is_prompt_hook_context(&messages[1]));
+
+    let plain = SubmittedPrompt::as_typed("fix the flaky test").messages_in(root);
+    assert_eq!(
+        plain,
+        vec![crate::attachments::user_message_in(
+            "fix the flaky test",
+            root
+        )]
+    );
 }

@@ -500,8 +500,11 @@ pub static CAPABILITIES: &[Capability] = &[
                         owns surfacing the diagnostics the no-I/O engine cannot print. \
                         UserPromptSubmit is the same host obligation, one call later: \
                         user_prompt_submit_hook fires before each turn-starting prompt is \
-                        accepted, on every surface that builds one, and folds a deny/modify \
-                        decision through the PreToolUse ladder, never through the engine",
+                        accepted, on every surface that builds one, after SessionStart on \
+                        each (stella run too), and folds a deny/modify decision through the \
+                        PreToolUse ladder, never through the engine. Context a hook adds \
+                        (Claude Code's additionalContext) opens the user turn as its own \
+                        message ahead of the prompt, never the system prompt",
             witness: "a_configured_session_start_hook_reaches_the_system_prompt",
         },
         api: SurfacePosture::Shipped {

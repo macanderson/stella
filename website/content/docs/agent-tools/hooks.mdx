@@ -40,7 +40,7 @@ Both groups live in the same `hooks` block and use the same vocabulary. Only a t
     Runs before an overflow-summarization round. A `deny` decision vetoes the round. A `modify` decision can steer the summarizer. The matcher is ignored.
   </OptionCard>
   <OptionCard name="UserPromptSubmit">
-    Runs when you submit a prompt, before any turn is built. **Blocking**: a `deny` rejects the prompt and no turn runs. A `modify` decision can rewrite the prompt text. The matcher is ignored.
+    Runs when you submit a prompt, before any turn is built. **Blocking**: a `deny` rejects the prompt and no turn runs. A `modify` decision can rewrite the prompt text, and Claude Code's `additionalContext` adds text beside it. The matcher is ignored.
   </OptionCard>
   <OptionCard name="SubagentStart">
     Runs when a sub-agent's turn is about to start. **Never blocks** — observe-only, the same posture as `PostToolUse`. The matcher is ignored.
@@ -126,6 +126,8 @@ Runs once before the turn begins. Anything the hook prints to **stdout is append
 
 On `stella run`, the payload's `source` says how the session began: `"startup"` for a new session, or `"resume"` for one that [`stella run --resume`](/docs/commands/run#continue-a-session) continues. A recorder reads it to tell a continued session from a new one.
 
+`SessionStart` fires before the session's first `UserPromptSubmit` on every surface, `stella run` included, the order Claude Code uses. A recorder sees the session open before it sees a prompt. A prompt that `UserPromptSubmit` rejects has still run `SessionStart`, and nothing else: no model is called and no tool runs.
+
 ### `PreToolUse`
 
 Runs before a tool executes. A **non-zero exit status blocks the tool**: the tool doesn't run, and the model gets the hook's message instead. This is how you gate or veto tool calls (see [Permissions](/docs/agent-tools/permissions)). The matcher is a **glob over the tool name**, so you can target one tool, such as `task_assign`, or a family of tools, such as `mcp__github__*`.
@@ -147,6 +149,14 @@ Runs before each overflow-summarization round (the model-written summary that re
 ### `UserPromptSubmit`
 
 Runs when you submit a prompt, before any turn is built. The prompt is in the payload's `prompt`. Print `{"action":"deny","reason":"…"}` and the prompt is rejected. No turn runs. Your reason is shown in its place. Print `{"action":"modify","payload":{"prompt":"…"}}` and the turn runs with the new text instead. A hook written for Claude Code works here too: its `{"decision":"block","reason":"…"}` or `{"continue":false,"stopReason":"…"}` rejects the prompt the same way, and its reason is shown. Use this to log every prompt, redact something before a model sees it, or block a prompt that matches a pattern you don't want run at all.
+
+A hook can also **add context** for the model without changing the prompt. Print Claude Code's answer:
+
+```json
+{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Steering for this workspace: …"}}
+```
+
+The text opens the user turn as its own message, under the heading `Prompt context (from UserPromptSubmit hooks):`, directly before the prompt. The prompt's own message is exactly what you typed, or what a `modify` rewrote it to. The system prompt is untouched, so the session's cached prefix stays the same. The context is saved with the turn, so `stella run --resume` sends the model what it saw the first time. Several hooks' context is joined in the order they ran, with a blank line between each, and the total is cut at 10,000 characters with a line saying so. One document may both `modify` the prompt and add context. A document that adds context and also rejects the prompt rejects it, and the context is dropped with it. So is context from an earlier hook when a later one rejects or fails. A `hookSpecificOutput` that names another event, or whose `additionalContext` is not a string, adds nothing. The prompt still runs, and a warning names the hook.
 
 This runs **host-side**, before any `Engine` exists, the same job `SessionStart` already does. A hook that never ran, timed out, or exited non-zero **rejects the prompt too**. This is a permission gate like `PreToolUse`, so it fails closed instead of waving a broken hook through. A `require_approval` decision is refused the same way: like a `PreToolUse` call with no one there to answer it.
 

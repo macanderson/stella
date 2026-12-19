@@ -110,9 +110,15 @@ pub fn parse_decision(stdout: &str) -> DecisionParse {
 /// that a Stella `deny` does not have: on `PostToolUse` it is feedback to the
 /// model about a tool call that already ran.
 pub fn parse_event_decision(event: HookEvent, stdout: &str) -> DecisionParse {
-    let Some(value) = decision_document(stdout) else {
-        return DecisionParse::NoDecision;
-    };
+    match decision_document(stdout) {
+        Some(value) => event_decision(event, value),
+        None => DecisionParse::NoDecision,
+    }
+}
+
+/// [`parse_event_decision`] over a document already read off stdout, so the
+/// fold reads one hook's stdout once for its decision and its context.
+fn event_decision(event: HookEvent, value: Value) -> DecisionParse {
     if event == HookEvent::UserPromptSubmit {
         match claude_code_prompt_refusal(&value) {
             Ok(Some(reason)) => return DecisionParse::Decision(HookDecision::Deny(reason.into())),
@@ -184,6 +190,94 @@ fn claude_code_prompt_refusal(value: &Value) -> Result<Option<String>, String> {
     }
 }
 
+/// What one `UserPromptSubmit` hook's document adds to the model's context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PromptContext {
+    /// The document adds nothing: it carries no `hookSpecificOutput`, no
+    /// `additionalContext`, or one that is empty or whitespace.
+    Nothing,
+    /// Text the model reads beside the prompt, trimmed.
+    Added(String),
+    /// The document carries a `hookSpecificOutput` Stella does not read as
+    /// prompt context. The text says why, for a diagnostic.
+    Ignored(String),
+}
+
+/// The context Claude Code's hooks add to a prompt, read from one document:
+/// `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+/// "additionalContext": "…"}}`. [`run_decision_hooks`] reads it on
+/// `UserPromptSubmit` only, from the same document the hook's decision is
+/// read from, so a hook that logs before its answer still works.
+///
+/// A shape that is wrong is [`PromptContext::Ignored`], never
+/// [`DecisionParse::Malformed`]. That leniency is what Claude Code shows
+/// for context, and it is safe here where the same leniency on a refusal
+/// would not be. Malformed fails the hook closed because a refusal Stella
+/// cannot read must not wave the prompt through. Context it cannot read only
+/// takes away text the model would have read. The prompt goes on unchanged,
+/// and the diagnostic says what was dropped, so a typo'd hook does not fail
+/// in silence.
+///
+/// Three shapes are ignored: a `hookSpecificOutput` that is not an object; a
+/// `hookEventName` that is present and is not `"UserPromptSubmit"` (a hook
+/// written for another event says so, and its context belongs there); and an
+/// `additionalContext` that is not a string. A missing `hookEventName` is
+/// accepted, since the event the hook fired on already says which one it is.
+fn claude_code_prompt_context(value: &Value) -> PromptContext {
+    let Some(specific) = value.as_object().and_then(|o| o.get("hookSpecificOutput")) else {
+        return PromptContext::Nothing;
+    };
+    let Some(specific) = specific.as_object() else {
+        return PromptContext::Ignored(format!(
+            "`hookSpecificOutput` must be an object, not {specific}"
+        ));
+    };
+    match specific.get("hookEventName") {
+        None => {}
+        Some(Value::String(name)) if name == "UserPromptSubmit" => {}
+        Some(other) => {
+            return PromptContext::Ignored(format!(
+                "`hookSpecificOutput` names the event {other}, not \"UserPromptSubmit\""
+            ));
+        }
+    }
+    match specific.get("additionalContext") {
+        None => PromptContext::Nothing,
+        Some(Value::String(text)) if text.trim().is_empty() => PromptContext::Nothing,
+        Some(Value::String(text)) => PromptContext::Added(text.trim().to_string()),
+        Some(other) => {
+            PromptContext::Ignored(format!("`additionalContext` must be a string, not {other}"))
+        }
+    }
+}
+
+/// Ceiling on the context a `UserPromptSubmit` chain adds to one prompt, in
+/// chars. Claude Code caps the text hooks add to the model's context at this
+/// count, so a hook written for it never sends more here than it does there.
+/// A protocol value, not a measurement.
+pub const PROMPT_CONTEXT_BUDGET_CHARS: usize = 10_000;
+
+/// The in-band line that ends a clamped prompt context, so the model reads a
+/// cut context as cut rather than as whole.
+pub const PROMPT_CONTEXT_TRUNCATED: &str =
+    "\n[… UserPromptSubmit hook context truncated at 10,000 characters …]";
+
+/// Join a chain's contexts in hook order, a blank line between each, and
+/// clamp the whole to [`PROMPT_CONTEXT_BUDGET_CHARS`]. `None` when no hook
+/// added any.
+fn fold_prompt_contexts(contexts: &[String]) -> Option<String> {
+    if contexts.is_empty() {
+        return None;
+    }
+    let joined = contexts.join("\n\n");
+    if joined.chars().count() <= PROMPT_CONTEXT_BUDGET_CHARS {
+        return Some(joined);
+    }
+    let mut kept: String = joined.chars().take(PROMPT_CONTEXT_BUDGET_CHARS).collect();
+    kept.push_str(PROMPT_CONTEXT_TRUNCATED);
+    Some(kept)
+}
+
 /// Stella's own decision vocabulary: an object carrying an `action` key.
 fn stella_decision(value: Value) -> DecisionParse {
     if !value
@@ -241,6 +335,17 @@ pub struct DecisionRun {
     /// Concatenated non-decision stdout, the same informational channel
     /// [`super::run_hooks`] collects.
     pub output: String,
+    /// For `UserPromptSubmit`: the context the chain's hooks added for the
+    /// model, Claude Code's `hookSpecificOutput.additionalContext`. Each
+    /// hook's text in chain order, a blank line between, clamped to
+    /// [`PROMPT_CONTEXT_BUDGET_CHARS`] with [`PROMPT_CONTEXT_TRUNCATED`]
+    /// ending a cut one.
+    ///
+    /// `None` when no hook added any, and always `None` when the chain ends
+    /// in anything but an allow. A prompt that is not sent has no turn for
+    /// context to join, so context an earlier hook added dies with the
+    /// refusal a later one gives.
+    pub prompt_context: Option<String>,
     /// Non-fatal problems observed along the way (a `modify` that dropped
     /// the `input` field, for one). Callers surface these as warnings.
     pub diagnostics: Vec<String>,
@@ -253,6 +358,7 @@ impl DecisionRun {
             rewritten_input: None,
             modify_payload: None,
             output: String::new(),
+            prompt_context: None,
             diagnostics: Vec::new(),
         }
     }
@@ -298,6 +404,9 @@ pub async fn run_decision_hooks(
     let mut payload_json = serde_json::to_string(&current).unwrap_or_else(|_| "{}".to_string());
     let mut run = DecisionRun::allow();
     let mut outputs: Vec<String> = Vec::new();
+    // Gathered as the chain runs and handed over only once it ends in an
+    // allow: every early return below leaves `run.prompt_context` at `None`.
+    let mut prompt_contexts: Vec<String> = Vec::new();
 
     for matcher in selected {
         for action in &matcher.hooks {
@@ -326,7 +435,25 @@ pub async fn run_decision_hooks(
                 run.output = outputs.join("\n");
                 return run;
             }
-            match parse_event_decision(current.event, &result.stdout) {
+            let document = decision_document(&result.stdout);
+            if current.event == HookEvent::UserPromptSubmit
+                && let Some(value) = &document
+            {
+                match claude_code_prompt_context(value) {
+                    PromptContext::Nothing => {}
+                    PromptContext::Added(text) => prompt_contexts.push(text),
+                    PromptContext::Ignored(why) => run.diagnostics.push(format!(
+                        "hook `{}` printed context Stella cannot read, so the prompt goes \
+                         without it: {why}",
+                        action.command
+                    )),
+                }
+            }
+            let parsed = match document {
+                Some(value) => event_decision(current.event, value),
+                None => DecisionParse::NoDecision,
+            };
+            match parsed {
                 DecisionParse::NoDecision => {
                     let trimmed = result.stdout.trim();
                     if !trimmed.is_empty() {
@@ -376,6 +503,7 @@ pub async fn run_decision_hooks(
         }
     }
     run.output = outputs.join("\n");
+    run.prompt_context = fold_prompt_contexts(&prompt_contexts);
     run
 }
 
@@ -803,6 +931,265 @@ mod tests {
                 reason: "Answer the recording question first.".to_string()
             }
         );
+    }
+
+    // ---- Claude Code's added prompt context ----------------------------
+
+    /// The answer a Claude Code `UserPromptSubmit` hook gives to add context.
+    fn context_answer(text: &str) -> String {
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": text,
+            }
+        })
+        .to_string()
+    }
+
+    /// One `UserPromptSubmit` matcher running `commands` in order.
+    fn prompt_hooks(commands: &[&str]) -> Hooks {
+        Hooks {
+            user_prompt_submit: Some(vec![HookMatcher {
+                matcher: None,
+                hooks: commands.iter().map(|c| HookAction::new(*c)).collect(),
+            }]),
+            ..Hooks::default()
+        }
+    }
+
+    /// Run `scripted` as a `UserPromptSubmit` chain, hooks in the order
+    /// `commands` names them.
+    async fn prompt_chain(
+        scripted: &[(&str, Result<HookExecResult, HookExecError>)],
+    ) -> DecisionRun {
+        let commands: Vec<&str> = scripted.iter().map(|(command, _)| *command).collect();
+        let runner = FakeRunner::new(
+            scripted
+                .iter()
+                .map(|(command, result)| ((*command).to_string(), result.clone()))
+                .collect(),
+        );
+        run_decision_hooks(
+            &runner,
+            Some(&prompt_hooks(&commands)),
+            &HookPayload::user_prompt_submit("/proj", "fix the flaky test"),
+        )
+        .await
+    }
+
+    fn read_context(stdout: &str) -> PromptContext {
+        claude_code_prompt_context(&decision_document(stdout).expect("a document"))
+    }
+
+    /// A prompt hook's `additionalContext` is the chain's context, and the
+    /// prompt is still allowed as typed. Before this, the document carried no
+    /// `action`, so it read as informational output and its text never
+    /// reached the model.
+    #[tokio::test]
+    async fn a_prompt_hooks_additional_context_is_the_chains_context() {
+        let answer = context_answer("Workspace steering: spell it Oxagen.");
+        let run = prompt_chain(&[("steer", ok(0, &answer, ""))]).await;
+
+        assert_eq!(
+            run.verdict(&OperatorPosture::NoOpinion, false),
+            GateVerdict::Allow
+        );
+        assert_eq!(
+            run.prompt_context.as_deref(),
+            Some("Workspace steering: spell it Oxagen.")
+        );
+        assert_eq!(run.modify_payload, None, "the prompt is not rewritten");
+        assert!(run.diagnostics.is_empty(), "{:?}", run.diagnostics);
+    }
+
+    /// The context is read from the same document a decision is, so a hook
+    /// that logs first, or pretty-prints, still adds it. A missing
+    /// `hookEventName` is accepted: the event the hook fired on says which.
+    #[test]
+    fn the_context_is_found_where_a_decision_is_found() {
+        let logged = format!("checking the workspace…\n{}", context_answer("steer"));
+        assert_eq!(read_context(&logged), PromptContext::Added("steer".into()));
+        let pretty =
+            "{\n  \"hookSpecificOutput\": {\n    \"additionalContext\": \"  steer \\n\"\n  }\n}";
+        assert_eq!(read_context(pretty), PromptContext::Added("steer".into()));
+    }
+
+    /// Only `UserPromptSubmit` reads the context. The same document on another
+    /// event adds nothing, because no other event has a prompt to put it
+    /// beside.
+    #[tokio::test]
+    async fn no_other_event_reads_additional_context() {
+        let mut scripted = HashMap::new();
+        scripted.insert("steer".to_string(), ok(0, &context_answer("steer"), ""));
+        let runner = FakeRunner::new(scripted);
+
+        let tool = run_decision_hooks(&runner, Some(&pre_tool_hooks(&["steer"])), &payload()).await;
+        assert_eq!(tool.evaluation, Ok(HookDecision::Allow));
+        assert_eq!(tool.prompt_context, None);
+
+        let stop_hooks = Hooks {
+            stop: Some(vec![HookMatcher {
+                matcher: None,
+                hooks: vec![HookAction::new("steer")],
+            }]),
+            ..Hooks::default()
+        };
+        let stop = run_decision_hooks(
+            &runner,
+            Some(&stop_hooks),
+            &HookPayload::stop("/proj", "done"),
+        )
+        .await;
+        assert_eq!(stop.prompt_context, None);
+    }
+
+    /// A document that adds context and refuses the prompt refuses it: the
+    /// stricter answer wins, as it does for `action` beside `decision`. The
+    /// context is dropped with the prompt.
+    #[tokio::test]
+    async fn a_refusal_beside_context_still_refuses_and_drops_the_context() {
+        let both = serde_json::json!({
+            "decision": "block",
+            "reason": "pick a workspace first",
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "steer",
+            }
+        })
+        .to_string();
+        let run = prompt_chain(&[("both", ok(0, &both, ""))]).await;
+        assert_eq!(
+            run.verdict(&OperatorPosture::NoOpinion, false),
+            GateVerdict::Deny {
+                reason: "pick a workspace first".to_string()
+            }
+        );
+        assert_eq!(run.prompt_context, None);
+    }
+
+    /// Context an earlier hook added dies with a refusal a later hook gives,
+    /// and with a later hook that fails. A refused prompt has no turn for it.
+    #[tokio::test]
+    async fn context_from_a_chain_that_ends_in_a_refusal_is_dropped() {
+        let steer = context_answer("steer");
+        let denied = prompt_chain(&[
+            ("steer", ok(0, &steer, "")),
+            ("deny", ok(0, r#"{"action":"deny","reason":"no"}"#, "")),
+        ])
+        .await;
+        assert_eq!(denied.evaluation, Ok(HookDecision::Deny("no".into())));
+        assert_eq!(denied.prompt_context, None);
+
+        let failed =
+            prompt_chain(&[("steer", ok(0, &steer, "")), ("broken", ok(2, "", "boom"))]).await;
+        assert!(failed.evaluation.is_err(), "{:?}", failed.evaluation);
+        assert_eq!(failed.prompt_context, None);
+    }
+
+    /// Every hook's context joins in chain order, a blank line between. A hook
+    /// that adds none, or that rewrites the prompt, leaves the others' alone,
+    /// and one document may both rewrite the prompt and add context.
+    #[tokio::test]
+    async fn contexts_fold_in_chain_order() {
+        let rewrite_and_steer = serde_json::json!({
+            "action": "modify",
+            "payload": {"prompt": "fix the flaky retry test"},
+            "hookSpecificOutput": {"additionalContext": "second"},
+        })
+        .to_string();
+        let run = prompt_chain(&[
+            ("first", ok(0, &context_answer("first"), "")),
+            ("quiet", ok(0, "logged the prompt", "")),
+            ("second", ok(0, &rewrite_and_steer, "")),
+            ("third", ok(0, &context_answer("third"), "")),
+        ])
+        .await;
+        assert_eq!(run.evaluation, Ok(HookDecision::Allow));
+        assert_eq!(
+            run.prompt_context.as_deref(),
+            Some("first\n\nsecond\n\nthird")
+        );
+        assert_eq!(
+            run.modify_payload,
+            Some(serde_json::json!({"prompt": "fix the flaky retry test"}))
+        );
+    }
+
+    /// The chain's whole context is clamped to Claude Code's cap, and the cut
+    /// says so in-band. Context at the cap is kept whole.
+    #[tokio::test]
+    async fn an_oversized_context_is_clamped_with_a_visible_marker() {
+        assert!(
+            PROMPT_CONTEXT_TRUNCATED.contains("10,000") && PROMPT_CONTEXT_BUDGET_CHARS == 10_000,
+            "the marker names the cap it was cut at"
+        );
+        let half = "a".repeat(6_000);
+        let run = prompt_chain(&[
+            ("one", ok(0, &context_answer(&half), "")),
+            ("two", ok(0, &context_answer(&half), "")),
+        ])
+        .await;
+        let context = run.prompt_context.expect("the chain added context");
+        let kept = context
+            .strip_suffix(PROMPT_CONTEXT_TRUNCATED)
+            .expect("a cut context ends with the marker");
+        assert_eq!(kept.chars().count(), PROMPT_CONTEXT_BUDGET_CHARS);
+        assert!(kept.starts_with(&half), "the head is kept");
+
+        let at_cap = "é".repeat(PROMPT_CONTEXT_BUDGET_CHARS);
+        let whole = prompt_chain(&[("cap", ok(0, &context_answer(&at_cap), ""))]).await;
+        assert_eq!(whole.prompt_context.as_deref(), Some(at_cap.as_str()));
+    }
+
+    /// A shape Stella cannot read as context is ignored, not malformed: the
+    /// prompt goes on, without that text, and a diagnostic names the hook.
+    /// A refusal Stella cannot read fails closed, because it would otherwise
+    /// let a prompt through. Unread context only leaves text out.
+    #[tokio::test]
+    async fn context_stella_cannot_read_is_ignored_with_a_diagnostic() {
+        for (stdout, why) in [
+            (
+                r#"{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"x"}}"#,
+                "names the event",
+            ),
+            (
+                r#"{"hookSpecificOutput":{"hookEventName":7,"additionalContext":"x"}}"#,
+                "names the event",
+            ),
+            (
+                r#"{"hookSpecificOutput":{"additionalContext":42}}"#,
+                "must be a string",
+            ),
+            (r#"{"hookSpecificOutput":"x"}"#, "must be an object"),
+        ] {
+            let run = prompt_chain(&[("odd", ok(0, stdout, ""))]).await;
+            assert_eq!(
+                run.verdict(&OperatorPosture::NoOpinion, false),
+                GateVerdict::Allow,
+                "{stdout}"
+            );
+            assert_eq!(run.prompt_context, None, "{stdout}");
+            assert_eq!(run.diagnostics.len(), 1, "{stdout}: {:?}", run.diagnostics);
+            assert!(
+                run.diagnostics[0].contains("hook `odd`") && run.diagnostics[0].contains(why),
+                "{stdout}: {:?}",
+                run.diagnostics
+            );
+        }
+    }
+
+    /// A document with nothing to add adds nothing and says nothing: no
+    /// `hookSpecificOutput`, one without `additionalContext`, or an empty one.
+    #[test]
+    fn a_document_with_no_context_adds_nothing() {
+        for stdout in [
+            r#"{"continue":true}"#,
+            r#"{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit"}}"#,
+            r#"{"hookSpecificOutput":{"additionalContext":"  \n "}}"#,
+            r#"[1,2]"#,
+        ] {
+            assert_eq!(read_context(stdout), PromptContext::Nothing, "{stdout}");
+        }
     }
 
     // ---- run_decision_hooks: the fold ---------------------------------

@@ -112,6 +112,33 @@ fn inject_slots_the_block_before_an_already_present_prompt() {
     );
 }
 
+/// A prompt whose hooks added context carries it just ahead of the prompt.
+/// The recall block goes ahead of that pair, so the context and the prompt
+/// it was computed for stay one unbroken user turn.
+#[test]
+fn inject_slots_the_block_ahead_of_a_prompts_hook_context() {
+    let submitted = crate::agent::SubmittedPrompt {
+        text: "do the thing".to_string(),
+        context: Some("Workspace steering: spell it Oxagen.".to_string()),
+    };
+    let mut messages = vec![msg(MessageRole::System, "sys")];
+    messages.extend(submitted.messages_in(std::path::Path::new("/w")));
+    assert!(inject_recall_block(
+        &mut messages,
+        Some(format!("{RECALL_MARKER}\nstuff"))
+    ));
+    assert_eq!(messages.len(), 4);
+    assert!(
+        messages[1].content.starts_with(RECALL_MARKER),
+        "{messages:?}"
+    );
+    assert!(
+        crate::agent::is_prompt_hook_context(&messages[2]),
+        "{messages:?}"
+    );
+    assert_eq!(messages[3].content, "do the thing");
+}
+
 /// The cache contract: a later turn's refresh may not rewrite, remove,
 /// or reorder anything already in history — the old index-1 refresh
 /// byte-changed the front of the replayed history every turn and cut
