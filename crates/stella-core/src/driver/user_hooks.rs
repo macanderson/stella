@@ -267,6 +267,7 @@ impl<'a> Engine<'a> {
             .with_session_context(self.config.session_context.as_ref()),
         )
         .await;
+        send_hook_messages(HookEvent::PreToolUse, &pre.system_messages, events);
         // The engine carries no operator posture of its own (operator tool
         // switches act upstream by withholding the tool — see
         // `OperatorPosture`) and no softening switch; producers that carry
@@ -340,6 +341,7 @@ impl<'a> Engine<'a> {
             .with_session_context(self.config.session_context.as_ref()),
         )
         .await;
+        send_hook_messages(HookEvent::PostToolUse, &post.system_messages, events);
         diagnostics.extend(post.diagnostics);
 
         if !diagnostics.is_empty()
@@ -387,6 +389,7 @@ impl<'a> Engine<'a> {
                 .with_session_context(self.config.session_context.as_ref()),
         )
         .await;
+        send_hook_messages(HookEvent::Stop, &run.system_messages, Some(events));
         self.surface_hook_diagnostics("Stop", &run.diagnostics, events);
         match run.evaluation {
             Ok(crate::bus::HookDecision::Deny(denial)) => {
@@ -482,6 +485,7 @@ impl<'a> Engine<'a> {
                 .with_session_context(self.config.session_context.as_ref()),
         )
         .await;
+        send_hook_messages(HookEvent::PreCompact, &run.system_messages, Some(events));
         self.surface_hook_diagnostics("PreCompact", &run.diagnostics, events);
         match run.evaluation {
             // Prose only: a compaction veto is a scheduling decision about
@@ -530,6 +534,28 @@ impl<'a> Engine<'a> {
                 diagnostics.join("; ")
             ),
             retryable: true,
+        });
+    }
+}
+
+/// Send each hook's `systemMessage` to the person as an
+/// [`AgentEvent::HookMessage`], in the order the hooks answered.
+///
+/// The event stream is the person's channel. No model request is built from
+/// it, so a line sent here never reaches the model. A dispatch with no event
+/// channel has nobody to show a line to, and drops it.
+pub(crate) fn send_hook_messages(
+    event: HookEvent,
+    messages: &[String],
+    events: Option<&EventSender>,
+) {
+    let Some(events) = events else {
+        return;
+    };
+    for message in messages {
+        let _ = events.send(AgentEvent::HookMessage {
+            event: event.as_str().to_string(),
+            message: message.clone(),
         });
     }
 }

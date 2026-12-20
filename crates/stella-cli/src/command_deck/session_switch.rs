@@ -7,7 +7,7 @@ use std::path::Path;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::session_override::{HookPlane, PromptPlane, adopt_session_hook_context};
-use super::{Inbound, chrome_note};
+use super::{Inbound, LEAD, chrome_note, hook_note};
 use crate::config::Config;
 use crate::session_persist::SharedSink;
 
@@ -48,7 +48,11 @@ pub(super) async fn rebind(
         let _ = deck_tx.send(chrome_note(warning));
     }
     let show = |message: &str| {
-        let _ = deck_tx.send(chrome_note(message.to_string()));
+        let _ = deck_tx.send(hook_note(
+            LEAD,
+            stella_core::HookEvent::SessionStart,
+            message,
+        ));
     };
     adopt_session_hook_context(cfg, prompts, hooks, &show).await;
 }

@@ -272,7 +272,8 @@ scratch = "off"       # one whole group
 #
 # Any hook may also print a top-level "systemMessage" in its JSON answer. It is
 # a line for you, never for the model: `stella run` writes it to stderr as
-# `stella: <line>`, and interactive mode and the deck show it as a note.
+# `stella: <line>`, and interactive mode and the deck show it as a note. A hook
+# inside a turn sends its line as a `hook_message` event too.
 #
 # TRUST: project-scope hooks are NOT loaded unless STELLA_PROJECT_HOOKS=1 or
 # STELLA_TRUST_PROJECT=1. A hook is arbitrary code execution on `git clone`.

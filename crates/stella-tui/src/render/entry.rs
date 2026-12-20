@@ -705,6 +705,19 @@ fn entry_body(
             }
             push_note("⚠ steering", theme::WARNING.into(), content, width, out);
         }
+        // A hook's line takes the silver rail a `chrome_note` takes, so a
+        // line from a hook inside the turn looks like one from SessionStart.
+        // Plain ink, never a warning tone, and no markdown: the text is the
+        // hook's, so it is drawn as written.
+        TranscriptEntry::HookMessage { message } => push_row_block(
+            Rail::Host,
+            vec![Line::from(vec![
+                Span::styled(crate::accessible::NOTICE_MARKER, quiet()),
+                Span::styled(message.clone(), value()),
+            ])],
+            width,
+            out,
+        ),
         TranscriptEntry::ContextRecall {
             frames,
             tokens,

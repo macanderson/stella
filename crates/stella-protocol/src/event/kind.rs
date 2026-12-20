@@ -1,15 +1,7 @@
 //! [`AgentEvent`] itself — the tagged enum every case of the wire
-//! vocabulary lives on.
-//!
-//! Split out of `event.rs` when the enum's own bulk (roughly a thousand
-//! lines of cases and their doc comments) crowded that file past the
-//! 1500-line ratchet (#3776) — a pure move, `use super::*` carrying over
-//! every type the cases reference. The module doc comment, the
-//! hand-written [`serde::Serialize`]/[`serde::Deserialize`] impls that route
-//! [`AgentEvent::Unknown`] around the derived codec, and the sibling `tests`
-//! module all stay in `event.rs`; the smaller peer enums
-//! ([`super::StageScope`], [`super::PolicyKind`], …) split the same way, to
-//! `event/scopes.rs`.
+//! vocabulary lives on. The serde impls that route [`AgentEvent::Unknown`]
+//! around the derived codec stay in `event.rs`, and the smaller peer enums
+//! live in `event/scopes.rs`.
 
 use super::*;
 
@@ -1462,6 +1454,15 @@ absence of a sibling key."
         skills: usize,
         commands: usize,
         agents: usize,
+    },
+    /// A hook's `systemMessage`: a line for the person, never the model.
+    /// Draw it as a notice, not an alert. `event` is an open string, so an
+    /// older reader keeps reading the name of an event it does not know.
+    HookMessage {
+        /// The hook event that answered, as hooks spell it, such as `Stop`.
+        event: String,
+        /// The line: one clean line of at most 2,000 characters.
+        message: String,
     },
     /// An event whose `"type"` this binary does not recognize — almost always
     /// one emitted by a NEWER stella than the one reading. The whole original

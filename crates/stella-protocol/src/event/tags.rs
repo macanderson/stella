@@ -692,4 +692,12 @@ agent_event_tags! {
     SteeringWithheld => "steering_withheld",
         ConsumerPosture::Surfaced,
         &[Surface::Observatory];
+    // A hook's line for the person. `RecordedOnly`, on `SteeringDropped`'s
+    // terms: the deck folds it to `TranscriptEntry::HookMessage` and the
+    // plain door prints it on stderr, both through the exhaustive matchers
+    // `Surface` leaves out. Nothing branches on it, and no selecting surface
+    // names it yet.
+    HookMessage => "hook_message",
+        ConsumerPosture::RecordedOnly { issue: "#6830" },
+        &[];
 }

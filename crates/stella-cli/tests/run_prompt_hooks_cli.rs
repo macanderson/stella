@@ -382,10 +382,24 @@ const SESSION_LINE: &str = "Oxagen: steering for acme/payments loaded";
 /// The line the prompt hook shows the person.
 const PROMPT_LINE: &str = "Oxagen: this prompt is filed under acme/payments";
 
+/// The line the `Stop` hook shows the person, from inside the turn.
+const STOP_LINE: &str = "Oxagen: the run is filed under acme/payments";
+
+/// Add a `Stop` hook that prints `answer` to the hooks [`seed_hooks`] wrote.
+fn add_stop_hook(workspace: &Path, answer: &str) {
+    let file = workspace.join(".stella").join("settings.json");
+    let text = std::fs::read_to_string(&file).expect("settings.json");
+    let mut settings: Value = serde_json::from_str(&text).expect("settings are JSON");
+    let command = format!("cat > /dev/null; printf '%s\\n' '{answer}'");
+    settings["hooks"]["Stop"] = serde_json::json!([{ "hooks": [{ "command": command }] }]);
+    std::fs::write(&file, settings.to_string()).expect("settings.json");
+}
+
 /// Hooks that answer the way Claude Code reads them send the model their
 /// text alone and show the person their lines. Each line is one line on
-/// stderr. It is not on stdout, where a JSON run prints one document, and
-/// the model never sees it.
+/// stderr, in the order the hooks ran, the `Stop` hook's from inside the
+/// turn. It is not on stdout, where a JSON run prints one document, and the
+/// model never sees it.
 #[tokio::test]
 async fn claude_code_answers_send_their_text_and_show_their_lines_on_stderr() {
     let workspace = tempfile::tempdir().expect("workspace");
@@ -407,6 +421,8 @@ async fn claude_code_answers_send_their_text_and_show_their_lines_on_stderr() {
     })
     .to_string();
     seed_hooks(workspace.path(), &session, Some(&prompt));
+    let stop = serde_json::json!({ "systemMessage": STOP_LINE }).to_string();
+    add_stop_hook(workspace.path(), &stop);
     let server = MockServer::start().await;
     answering(&server, "fixed the parser").await;
 
@@ -415,20 +431,24 @@ async fn claude_code_answers_send_their_text_and_show_their_lines_on_stderr() {
 
     assert!(output.status.success(), "{}", stderr(&output));
     let lines = stderr(&output);
-    for line in [SESSION_LINE, PROMPT_LINE] {
-        assert!(
-            lines
-                .lines()
-                .any(|shown| shown == format!("stella: {line}")),
-            "{line} is one line on stderr: {lines}"
-        );
-    }
+    // Written past the test harness's capture, so CI's log shows what a
+    // person reads on stderr even when this test passes.
+    let sample = format!("--- stella run --output-format json: stderr ---\n{lines}--- end ---\n");
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), sample.as_bytes());
+    let shown: Vec<&str> = lines
+        .lines()
+        .filter(|line| line.starts_with("stella: Oxagen:"))
+        .collect();
+    let expected: Vec<String> = [SESSION_LINE, PROMPT_LINE, STOP_LINE]
+        .iter()
+        .map(|line| format!("stella: {line}"))
+        .collect();
+    assert_eq!(shown, expected, "one line each, in hook order: {lines}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let _: Value = serde_json::from_str(&stdout).expect("stdout is one JSON document");
-    assert!(
-        !stdout.contains(SESSION_LINE) && !stdout.contains(PROMPT_LINE),
-        "{stdout}"
-    );
+    for line in [SESSION_LINE, PROMPT_LINE, STOP_LINE] {
+        assert!(!stdout.contains(line), "{line} is on stdout: {stdout}");
+    }
 
     let bodies = requests(&server).await;
     let sent = messages_of(bodies.first().expect("the run called the model"));
@@ -441,6 +461,7 @@ async fn claude_code_answers_send_their_text_and_show_their_lines_on_stderr() {
     for hidden in [
         SESSION_LINE,
         PROMPT_LINE,
+        STOP_LINE,
         "systemMessage",
         "hookSpecificOutput",
     ] {

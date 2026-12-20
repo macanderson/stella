@@ -26,8 +26,10 @@ use stella_protocol::{
 
 // SPEC 6.3's two memory lines, in their own module: this file is at its
 // 1500-line ceiling and a crossing takes no baseline entry (AGENTS.md).
+mod hook;
 mod memory;
 mod steering;
+pub use hook::hook_message;
 pub use steering::steering_dropped;
 
 mod gate;
@@ -795,6 +797,7 @@ pub fn event_line(event: &AgentEvent) -> Option<EventLine> {
             trigger,
         } => Some(skill_injected(name, summary, *tokens, *trigger)),
         AgentEvent::SteeringDropped { advisory } => Some(steering_dropped(advisory)),
+        AgentEvent::HookMessage { message, .. } => Some(hook_message(message)),
         AgentEvent::MediaProgress {
             artifact_id,
             kind,

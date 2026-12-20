@@ -878,6 +878,16 @@ export type AgentEvent = {
   skills: number;
   type: "steering_withheld";
   withheld_by: Withholder;
+} | {
+  /**
+   * The hook event that answered, as hooks spell it, such as `Stop`.
+   */
+  event: string;
+  /**
+   * The line: one clean line of at most 2,000 characters.
+   */
+  message: string;
+  type: "hook_message";
 };
 
 /**

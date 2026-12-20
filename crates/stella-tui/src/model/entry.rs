@@ -319,6 +319,14 @@ pub enum TranscriptEntry {
         /// remedy separated by an em dash.
         advisory: String,
     },
+    /// A hook's `systemMessage`, shown to the person in Stella's own voice.
+    ///
+    /// A notice, never an alert: the line is news from a hook the person
+    /// set up, such as where to pick a workspace. The model never reads it.
+    HookMessage {
+        /// The line, already one clean line.
+        message: String,
+    },
     /// Context recall completed; frames are cited by human label, never raw
     /// id (L-C4).
     ///

@@ -793,6 +793,11 @@ impl DomainBridge {
             AgentEvent::SteeringDropped { .. } => {
                 self.emit(Level::Debug, "agent.steering.dropped", self.at_seq());
             }
+            // The fact alone, on the same rule. The line is text a hook
+            // wrote, so it stays off this plane, and the transcript shows it.
+            AgentEvent::HookMessage { .. } => {
+                self.emit(Level::Debug, "agent.hook.message", self.at_seq());
+            }
 
             // ---- Workspace effects. -------------------------------------
             AgentEvent::FileChange {

@@ -785,6 +785,11 @@ pub(crate) fn sample_events() -> Vec<AgentEvent> {
             commands: 0,
             agents: 0,
         },
+        // A hook's line for the person. The event name is an open string.
+        AgentEvent::HookMessage {
+            event: "Stop".into(),
+            message: "Pick the workspace in the Oxagen app.".into(),
+        },
     ];
 
     // One event per arm of every nested vocabulary.

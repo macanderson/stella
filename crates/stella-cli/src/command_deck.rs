@@ -183,6 +183,20 @@ pub(crate) fn chrome_note(text: String) -> Inbound {
     }
 }
 
+/// A hook's `systemMessage` for `agent`'s transcript: its own
+/// [`AgentEvent::HookMessage`] row, drawn as a notice, which the model never
+/// reads. The same row a hook inside the turn sends, so every hook's line
+/// looks the same on screen.
+pub(crate) fn hook_note(agent: &str, event: stella_core::HookEvent, message: &str) -> Inbound {
+    Inbound::Event {
+        agent: agent.to_string(),
+        event: AgentEvent::HookMessage {
+            event: event.as_str().to_string(),
+            message: message.to_string(),
+        },
+    }
+}
+
 /// Tell the session what one panel reseat decided: the refused slash names,
 /// SPEC 12.4's handshakes, and the seats themselves.
 ///
@@ -590,7 +604,11 @@ pub async fn run_deck_session(
     // A hook's `systemMessage` is a notice in the transcript, never stderr,
     // which the deck's screen would hide.
     let show = |message: &str| {
-        let _ = deck_tx.send(chrome_note(message.to_string()));
+        let _ = deck_tx.send(hook_note(
+            LEAD,
+            stella_core::HookEvent::SessionStart,
+            message,
+        ));
     };
     let mut system_prompt =
         agent::with_session_hook_context_shown(bare_prompt.clone(), cfg, &show).await;
@@ -1779,7 +1797,8 @@ pub async fn run_deck_session(
         // `prompt` in place, and any context the hooks added rides ahead of
         // the prompt's message below.
         let show = |message: &str| {
-            let _ = in_tx.send(chrome_note(message.to_string()));
+            let event = stella_core::HookEvent::UserPromptSubmit;
+            let _ = in_tx.send(hook_note(LEAD, event, message));
         };
         let submitted_prompt = agent::user_prompt_submit_hook_shown(cfg, &prompt, &show).await;
         let (prompt, prompt_context) = match submitted_prompt {

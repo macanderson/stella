@@ -10,6 +10,7 @@ use super::*;
 // The #3380 witnesses (structured denials, host-chosen hold allowance) live in
 // a sibling file, and so does the call-id test. This one is close enough to
 // the 1500-line ratchet that the rule is to split rather than grow up to it.
+mod hook_message;
 mod tool_use_id;
 mod verdicts;
 

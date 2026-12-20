@@ -1812,6 +1812,29 @@
             "agents"
           ],
           "type": "object"
+        },
+        {
+          "description": "A hook's `systemMessage`: a line for the person, never the model.\nDraw it as a notice, not an alert. `event` is an open string, so an\nolder reader keeps reading the name of an event it does not know.",
+          "properties": {
+            "event": {
+              "description": "The hook event that answered, as hooks spell it, such as `Stop`.",
+              "type": "string"
+            },
+            "message": {
+              "description": "The line: one clean line of at most 2,000 characters.",
+              "type": "string"
+            },
+            "type": {
+              "const": "hook_message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "event",
+            "message"
+          ],
+          "type": "object"
         }
       ]
     },

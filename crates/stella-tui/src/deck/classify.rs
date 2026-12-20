@@ -60,6 +60,9 @@ pub(super) fn event_intensity(ev: &AgentEvent) -> u8 {
         // would open every untrusted checkout's sparkline with a burst of
         // activity that never happened.
         AgentEvent::SteeringWithheld { .. } => 20,
+        // A hook's line for the person, which is a notice and not work. At
+        // the default a Stop hook's line would read as a burst at turn end.
+        AgentEvent::HookMessage { .. } => 20,
         // A park is the turn deliberately idling — the coolest honest signal,
         // pitched with the metering ticks so a long wait never reads as work.
         AgentEvent::TurnParked { .. } | AgentEvent::TurnWoken { .. } => 60,
@@ -390,6 +393,10 @@ pub(super) fn trace_of(ev: &AgentEvent) -> (TraceKind, String) {
                 memories + records + skills + commands + agents
             ),
         ),
+        // `Other`, never `Error`: a hook's line is a notice.
+        AgentEvent::HookMessage { event, message } => {
+            (TraceKind::Other, format!("{event} hook: {}", snip(message)))
+        }
         AgentEvent::Error { message, .. } => (TraceKind::Error, snip(message)),
         AgentEvent::TurnComplete { model, cost_usd } => {
             (TraceKind::Complete, format!("turn {model} ${cost_usd:.4}"))

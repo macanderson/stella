@@ -51,7 +51,7 @@ use self::notify::worker_notification;
 pub(crate) use self::steering::{MidTurnRoute, SteeringTap, route_mid_turn};
 use crate::agent;
 use crate::command_deck::{
-    LEAD, SharedRevisions, close_turn_stream, now_ms, prompt_line, spawn_forwarder,
+    LEAD, SharedRevisions, close_turn_stream, hook_note, now_ms, prompt_line, spawn_forwarder,
 };
 use crate::config::Config;
 use crate::runtime::TokioSleeper;
@@ -924,12 +924,8 @@ async fn run_worker(
     // A hook's `systemMessage` is a notice in this lane's transcript. A line
     // on stderr would be lost under the deck.
     let show = |message: &str| {
-        let _ = in_tx.send(Inbound::Event {
-            agent: spec.lane.clone(),
-            event: AgentEvent::Text {
-                text: format!("{}{message}", stella_tui::NOTICE_MARKER),
-            },
-        });
+        let event = stella_core::HookEvent::SessionStart;
+        let _ = in_tx.send(hook_note(&spec.lane, event, message));
     };
     let system_prompt = agent::with_session_hook_context_for(
         agent::build_system_prompt(cfg, &cfg.workspace_root, &active_rules),

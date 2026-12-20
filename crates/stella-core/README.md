@@ -289,7 +289,8 @@ system message and the latest user message are never touched.
   `additionalContext`). Every door fires `SessionStart` before its first
   `UserPromptSubmit`, the order Claude Code fires them in. A hook's
   `systemMessage` comes back beside its decision for the host to show the
-  person, never the model. Every payload names the Stella that sent it
+  person, never the model. A hook inside a turn sends its line on the event
+  stream as `AgentEvent::HookMessage`. Every payload names the Stella that sent it
   (`stella_version`), set where the payload goes out. `SubagentStart`/`SubagentStop` are
   the opposite case: they fire from inside this crate
   ([`src/subagent.rs`](src/subagent.rs)), around a child turn, observe-only.

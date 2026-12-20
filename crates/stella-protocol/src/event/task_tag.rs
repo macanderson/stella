@@ -172,6 +172,7 @@ task_tagged_events! {
         TurnComplete,
         RunComplete,
         SteeringWithheld,
+        HookMessage,
         Unknown,
     }
 }
