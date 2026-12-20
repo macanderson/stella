@@ -259,6 +259,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::SessionStart,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::SessionStart,
         path: "source",
         disclosure: None,
     },
@@ -276,6 +281,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::PreToolUse,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::PreToolUse,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::PreToolUse,
@@ -314,6 +324,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::PostToolUse,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::PostToolUse,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::PostToolUse,
@@ -360,6 +375,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::Stop,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::Stop,
         path: "finalText",
         disclosure: Some("the model's full reply for the turn — the same text you were shown"),
     },
@@ -379,6 +399,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         disclosure: Some("the native session ID when the host supplies it"),
     },
     HookField {
+        event: HookEvent::PreCompact,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
         event: HookEvent::UserPromptSubmit,
         path: "event",
         disclosure: None,
@@ -392,6 +417,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::UserPromptSubmit,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::UserPromptSubmit,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::UserPromptSubmit,
@@ -412,6 +442,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::SubagentStart,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::SubagentStart,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::SubagentStart,
@@ -442,6 +477,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::SubagentStop,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::SubagentStop,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::SubagentStop,
@@ -495,6 +535,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::PreIssueWork,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::PreIssueWork,
         path: "issue.number",
         disclosure: Some("which issue the self-driving loop is about to work"),
     },
@@ -524,6 +569,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::PostIssueWork,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::PostIssueWork,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::PostIssueWork,
@@ -574,6 +624,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::DriveRunStart,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::DriveRunStart,
         path: "run.runId",
         disclosure: None,
     },
@@ -591,6 +646,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::DriveRunEnd,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::DriveRunEnd,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::DriveRunEnd,
@@ -619,6 +679,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::DriveCycleStart,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::DriveCycleStart,
         path: "run.runId",
         disclosure: None,
     },
@@ -644,6 +709,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::DriveCycleEnd,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::DriveCycleEnd,
         path: "run.runId",
         disclosure: None,
     },
@@ -666,6 +736,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::DriveIdle,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::DriveIdle,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::DriveIdle,
@@ -699,6 +774,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::IssueCreated,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::IssueCreated,
         path: "issue.number",
         disclosure: None,
     },
@@ -726,6 +806,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::IssueClosed,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::IssueClosed,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::IssueClosed,
@@ -764,6 +849,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::IssueEscalated,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::IssueEscalated,
         path: "issue.number",
         disclosure: None,
     },
@@ -799,6 +889,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::PullRequestOpened,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::PullRequestOpened,
         path: "pullRequest.number",
         disclosure: None,
     },
@@ -824,6 +919,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::PullRequestReadyForReview,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::PullRequestReadyForReview,
         path: "pullRequest.number",
         disclosure: None,
     },
@@ -849,6 +949,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::PullRequestConflicted,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::PullRequestConflicted,
         path: "pullRequest.number",
         disclosure: None,
     },
@@ -874,6 +979,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::PullRequestMerged,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::PullRequestMerged,
         path: "pullRequest.number",
         disclosure: None,
     },
@@ -899,6 +1009,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::ChecksFailed,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::ChecksFailed,
         path: "pullRequest.number",
         disclosure: None,
     },
@@ -924,6 +1039,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::BaseBroken,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::BaseBroken,
         path: "pullRequest.number",
         disclosure: None,
     },
@@ -949,6 +1069,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::ChecksGreen,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::ChecksGreen,
         path: "pullRequest.number",
         disclosure: None,
     },
@@ -974,6 +1099,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
     },
     HookField {
         event: HookEvent::DriveBudgetExhausted,
+        path: "stella_version",
+        disclosure: None,
+    },
+    HookField {
+        event: HookEvent::DriveBudgetExhausted,
         path: "run.runId",
         disclosure: None,
     },
@@ -996,6 +1126,11 @@ pub const HOOK_FIELDS: &[HookField] = &[
         event: HookEvent::DriveRefused,
         path: "session_id",
         disclosure: Some("the native session ID when the host supplies it"),
+    },
+    HookField {
+        event: HookEvent::DriveRefused,
+        path: "stella_version",
+        disclosure: None,
     },
     HookField {
         event: HookEvent::DriveRefused,

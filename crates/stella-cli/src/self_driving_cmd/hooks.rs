@@ -276,7 +276,13 @@ fn dispatch(
         .enable_all()
         .build()
         .map_err(|error| format!("could not start a runtime for the hook: {error}"))?;
-    Ok(runtime.block_on(run_decision_hooks(&HostHookRunner, Some(hooks), &payload)))
+    let run = runtime.block_on(run_decision_hooks(&HostHookRunner, Some(hooks), &payload));
+    // A hook's `systemMessage` is for the person running the loop, on every
+    // event, whatever the hook decided.
+    for message in &run.system_messages {
+        crate::agent::show_hook_message_on_stderr(message);
+    }
+    Ok(run)
 }
 
 /// A hook's own words when it gave any, and a description of what happened

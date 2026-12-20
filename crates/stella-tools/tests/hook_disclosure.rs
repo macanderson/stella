@@ -29,10 +29,11 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 use stella_core::hooks::{
-    HookIssueInfo, HookIssueOutcome, HookPayload, HookPullRequestInfo, HookRunInfo,
+    HookIssueInfo, HookIssueOutcome, HookPayload, HookPullRequestInfo, HookRunInfo, HookRunner,
     HookSessionSource, HookSubAgentInfo, HookSubAgentResult, HookToolInfo,
 };
 use stella_plugin::{HOOK_FIELDS, HookEvent};
+use stella_tools::hook_runner::HostHookRunner;
 
 /// The dotted paths present in one serialized payload, in the spelling serde
 /// wrote them — one level of nesting, which is every level these types have.
@@ -314,6 +315,7 @@ fn every_hook_payload_field_is_named_in_the_disclosure_table() {
         event,
         cwd,
         session_id,
+        stella_version,
         source,
         tool,
         tool_result,
@@ -389,6 +391,7 @@ fn every_hook_payload_field_is_named_in_the_disclosure_table() {
         named("event", event),
         named("cwd", cwd),
         named("session_id", session_id),
+        named("stella_version", stella_version),
         named("source", source),
         named("tool.name", name),
         named("tool.input", input),
@@ -459,6 +462,10 @@ fn named<T>(path: &'static str, _value: T) -> &'static str {
 /// **The census.** For each event, what the real constructor actually
 /// serializes is exactly what the table says that event carries.
 ///
+/// Each payload gets the version [`HostHookRunner`] adds as it sends one,
+/// because the census counts what crosses the pipe, not what a constructor
+/// builds.
+///
 /// This is what makes a row a fact rather than an intention: a `Stop` observer
 /// disclosed the tool arguments it never receives would be over-stating, and an
 /// observer receiving a field with no row would be the #4310 defect again.
@@ -470,7 +477,11 @@ fn each_events_rows_are_exactly_what_that_event_serializes() {
         };
         let sent: BTreeSet<String> = payloads
             .into_iter()
-            .map(|payload| payload.with_session_context(Some(&context)))
+            .map(|payload| {
+                payload
+                    .with_session_context(Some(&context))
+                    .with_stella_version(HostHookRunner.host_version())
+            })
             .flat_map(|payload| wire_paths(&payload))
             .collect();
         let declared = rows_for(event);
@@ -509,4 +520,50 @@ fn a_hooks_only_manifest_discloses_the_tool_inputs_its_process_receives() {
         !text.contains("It asks for no tool capabilities."),
         "a plugin whose process is fed the user's tool inputs is not asking for nothing:\n{text}"
     );
+}
+
+/// A real hook on a tool call reads the version of the Stella that ran it.
+///
+/// The census above checks the rows. This checks the bytes: two real hooks
+/// save what they read on stdin, one before the call and one after it.
+#[tokio::test]
+async fn a_tool_calls_hooks_read_the_stella_version_on_stdin() {
+    use stella_core::hooks::decision::run_decision_hooks;
+    use stella_core::hooks::{HookAction, HookMatcher, Hooks, run_hooks};
+
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let saved = |name: &str| dir.path().join(name);
+    let save_to = |name: &str| {
+        vec![HookMatcher {
+            matcher: Some("*".into()),
+            hooks: vec![HookAction::new(format!(
+                "cat > '{}'",
+                saved(name).display()
+            ))],
+        }]
+    };
+    let hooks = Hooks {
+        pre_tool_use: Some(save_to("pre.json")),
+        post_tool_use: Some(save_to("post.json")),
+        ..Hooks::default()
+    };
+    let cwd = dir.path().display().to_string();
+    let input = serde_json::json!({ "command": "ls" });
+    let pre = HookPayload::pre_tool_use(cwd.clone(), "bash", input.clone(), false);
+    let post = HookPayload::post_tool_use(cwd, "bash", input, false, "a.txt\n");
+
+    let run = run_decision_hooks(&HostHookRunner, Some(&hooks), &pre).await;
+    assert!(run.evaluation.is_ok(), "{run:?}");
+    let outcome = run_hooks(&HostHookRunner, Some(&hooks), &post).await;
+    assert!(outcome.diagnostics.is_empty(), "{outcome:?}");
+
+    for name in ["pre.json", "post.json"] {
+        let text = std::fs::read_to_string(saved(name)).expect("the hook saved its stdin");
+        let sent: Value = serde_json::from_str(&text).expect("the stdin is JSON");
+        assert_eq!(
+            sent["stella_version"],
+            env!("CARGO_PKG_VERSION"),
+            "{name}: {sent}"
+        );
+    }
 }

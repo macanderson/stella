@@ -1319,35 +1319,41 @@ async fn a_customer_registered_tool_is_covered_by_the_policy() {
 /// prompt section.
 #[test]
 fn session_hook_context_is_clamped_with_a_visible_marker() {
+    use stella_core::hooks::HOOK_CONTEXT_BUDGET_CHARS;
+
     let small = "export STAGING_URL=https://stage.example";
     assert_eq!(crate::agent::clamp_hook_context(small), small);
 
-    let big = "x".repeat(crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS + 500);
+    let big = "x".repeat(HOOK_CONTEXT_BUDGET_CHARS + 500);
     let clamped = crate::agent::clamp_hook_context(&big);
     assert!(clamped.contains("hook output truncated"));
     assert_eq!(
         clamped.chars().count(),
-        crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS,
+        HOOK_CONTEXT_BUDGET_CHARS,
         "the clamp bounds the section, marker included, not the hook's appetite"
     );
 
-    let at_cap = "é".repeat(crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS);
+    let at_cap = "é".repeat(HOOK_CONTEXT_BUDGET_CHARS);
     assert_eq!(crate::agent::clamp_hook_context(&at_cap), at_cap);
 }
 
-/// A `SessionStart` hook keeps as much text as Claude Code lets it add, so a
-/// hook written for Claude Code is not cut short here. At 4,000 characters,
-/// a 6,000-character answer lost its last third.
+/// A `SessionStart` hook keeps as much text as Claude Code lets it add, the
+/// same cap a prompt hook's text has. At 4,000 chars, a 9,000-char answer
+/// lost more than half. Now 9,000 chars pass whole, and one char past
+/// 10,000 is cut with the marker.
 #[test]
 fn session_hook_context_keeps_claude_codes_ten_thousand_characters() {
-    assert_eq!(crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS, 10_000);
-    assert_eq!(
-        crate::agent::SESSION_HOOK_CONTEXT_BUDGET_CHARS,
-        stella_core::hooks::decision::PROMPT_CONTEXT_BUDGET_CHARS,
-        "both hook contexts are held to the one cap"
-    );
-    let steering = "s".repeat(6_000);
+    assert_eq!(stella_core::hooks::HOOK_CONTEXT_BUDGET_CHARS, 10_000);
+    let steering = "s".repeat(9_000);
     assert_eq!(crate::agent::clamp_hook_context(&steering), steering);
+
+    let past = "s".repeat(10_001);
+    let cut = crate::agent::clamp_hook_context(&past);
+    assert_eq!(cut.chars().count(), 10_000);
+    assert!(
+        cut.ends_with("truncated at the session-context budget …]"),
+        "{cut}"
+    );
 }
 
 /// **Witness for #4700.** A non-deck door (`stella run`, the plain

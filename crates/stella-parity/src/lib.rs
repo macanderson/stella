@@ -504,7 +504,10 @@ pub static CAPABILITIES: &[Capability] = &[
                         each (stella run too), and folds a deny/modify decision through the \
                         PreToolUse ladder, never through the engine. Context a hook adds \
                         (Claude Code's additionalContext) opens the user turn as its own \
-                        message ahead of the prompt, never the system prompt",
+                        message ahead of the prompt, never the system prompt. A hook's \
+                        systemMessage is shown to the person on each surface (stderr for \
+                        stella run, a note in interactive mode and the deck), never the \
+                        model, and every payload carries stella_version",
             witness: "a_configured_session_start_hook_reaches_the_system_prompt",
         },
         api: SurfacePosture::Shipped {

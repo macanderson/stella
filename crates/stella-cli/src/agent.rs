@@ -270,9 +270,10 @@ pub async fn run_interactive(cfg: &Config, budget_limit: Option<f64>) -> Result<
     // Built once per session and reused verbatim on /clear — the byte-stable
     // prefix (instructions + baked memories + SessionStart hook context) is
     // the prompt-cache contract (see build_system_prompt).
-    let system_prompt = with_session_hook_context(
+    let system_prompt = with_session_hook_context_shown(
         build_system_prompt(cfg, &cfg.workspace_root, &active_rules),
         cfg,
+        &show_hook_message_inline,
     )
     .await;
     let mut messages = vec![CompletionMessage::system(system_prompt.clone())];
@@ -474,16 +475,17 @@ pub async fn run_interactive(cfg: &Config, budget_limit: Option<f64>) -> Result<
                 continue;
             }
             // Same posture as the plain-prompt branch below.
-            let submitted_goal = match user_prompt_submit_hook(cfg, goal).await {
-                Ok(submitted) => submitted,
-                Err(reason) => {
-                    println!(
-                        "  {} prompt rejected by a UserPromptSubmit hook: {reason}\n",
-                        "✗".red()
-                    );
-                    continue;
-                }
-            };
+            let submitted_goal =
+                match user_prompt_submit_hook_shown(cfg, goal, &show_hook_message_inline).await {
+                    Ok(submitted) => submitted,
+                    Err(reason) => {
+                        println!(
+                            "  {} prompt rejected by a UserPromptSubmit hook: {reason}\n",
+                            "✗".red()
+                        );
+                        continue;
+                    }
+                };
             let goal: &str = &submitted_goal.text;
             println!();
             // `/goal` binds the same wrapper plugin `stella goal` does
@@ -620,16 +622,17 @@ pub async fn run_interactive(cfg: &Config, budget_limit: Option<f64>) -> Result<
         // Fired on the resolved prompt — the expanded template for a
         // `/slug` invocation, the raw line otherwise — since that is the
         // text about to become this turn's user message.
-        let submitted = match user_prompt_submit_hook(cfg, input).await {
-            Ok(submitted) => submitted,
-            Err(reason) => {
-                println!(
-                    "  {} prompt rejected by a UserPromptSubmit hook: {reason}\n",
-                    "✗".red()
-                );
-                continue;
-            }
-        };
+        let submitted =
+            match user_prompt_submit_hook_shown(cfg, input, &show_hook_message_inline).await {
+                Ok(submitted) => submitted,
+                Err(reason) => {
+                    println!(
+                        "  {} prompt rejected by a UserPromptSubmit hook: {reason}\n",
+                        "✗".red()
+                    );
+                    continue;
+                }
+            };
         let input: &str = &submitted.text;
 
         // The hooks' context, when they added any, then the prompt as typed.

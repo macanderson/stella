@@ -47,5 +47,8 @@ pub(super) async fn rebind(
     {
         let _ = deck_tx.send(chrome_note(warning));
     }
-    adopt_session_hook_context(cfg, prompts, hooks).await;
+    let show = |message: &str| {
+        let _ = deck_tx.send(chrome_note(message.to_string()));
+    };
+    adopt_session_hook_context(cfg, prompts, hooks, &show).await;
 }

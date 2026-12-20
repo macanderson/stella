@@ -222,3 +222,76 @@ fn the_context_message_goes_ahead_of_the_prompt_as_typed() {
         )]
     );
 }
+
+// ---- systemMessage ------------------------------------------------------
+
+/// Collects the lines a door would show, in order.
+#[derive(Default)]
+struct Shown(std::sync::Mutex<Vec<String>>);
+
+impl Shown {
+    fn show(&self, message: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(message.to_string());
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+/// A `SessionStart` hook that answers the way Claude Code reads one sends
+/// the model its text alone, under the usual header. Its line goes to the
+/// door that asked, the deck's transcript or interactive mode's, and never
+/// into the prompt.
+#[tokio::test]
+async fn a_session_start_answer_shows_its_line_and_sends_only_its_text() {
+    let cfg = cfg_with_session_start_hook(
+        r#"echo '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Workspace steering: spell it Oxagen."},"systemMessage":"Oxagen: steering loaded"}'"#,
+    );
+    let shown = Shown::default();
+
+    let show = |m: &str| shown.show(m);
+    let prompt = with_session_hook_context_shown("BASE PROMPT".to_string(), &cfg, &show).await;
+
+    assert_eq!(
+        prompt,
+        format!("BASE PROMPT{SESSION_HOOK_CONTEXT_HEADER}Workspace steering: spell it Oxagen.")
+    );
+    assert_eq!(shown.lines(), ["Oxagen: steering loaded"]);
+}
+
+/// A prompt hook's line is shown when it lets the prompt through, and when
+/// it refuses the prompt it is shown beside the reason. It never reaches the
+/// prompt or its context.
+#[tokio::test]
+async fn a_prompt_hooks_line_is_shown_whatever_it_decides() {
+    let cfg = cfg_with_user_prompt_submit_hook(
+        r#"echo '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"steer"},"systemMessage":"Oxagen: workspace picked"}'"#,
+    );
+    let shown = Shown::default();
+    let show = |m: &str| shown.show(m);
+    let result = user_prompt_submit_hook_shown(&cfg, "fix it", &show).await;
+    assert_eq!(
+        result,
+        Ok(SubmittedPrompt {
+            text: "fix it".to_string(),
+            context: Some("steer".to_string()),
+        })
+    );
+    assert_eq!(shown.lines(), ["Oxagen: workspace picked"]);
+
+    let cfg = cfg_with_user_prompt_submit_hook(
+        r#"echo '{"action":"deny","reason":"Pick a workspace first.","systemMessage":"Run /oxagen pick."}'"#,
+    );
+    let shown = Shown::default();
+    let show = |m: &str| shown.show(m);
+    let result = user_prompt_submit_hook_shown(&cfg, "fix it", &show).await;
+    assert_eq!(result, Err("Pick a workspace first.".to_string()));
+    assert_eq!(shown.lines(), ["Run /oxagen pick."]);
+}

@@ -921,10 +921,21 @@ async fn run_worker(
         });
     }
 
+    // A hook's `systemMessage` is a notice in this lane's transcript. A line
+    // on stderr would be lost under the deck.
+    let show = |message: &str| {
+        let _ = in_tx.send(Inbound::Event {
+            agent: spec.lane.clone(),
+            event: AgentEvent::Text {
+                text: format!("{}{message}", stella_tui::NOTICE_MARKER),
+            },
+        });
+    };
     let system_prompt = agent::with_session_hook_context_for(
         agent::build_system_prompt(cfg, &cfg.workspace_root, &active_rules),
         cfg,
         &lane_durability,
+        &show,
     )
     .await;
 

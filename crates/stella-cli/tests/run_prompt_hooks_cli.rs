@@ -68,10 +68,15 @@ async fn answering(server: &MockServer, text: &str) {
 /// prints [`SESSION_NOTE`]. The prompt hook then prints `prompt_answer`, its
 /// answer on stdout, when there is one.
 fn seed_workspace(workspace: &Path, prompt_answer: Option<&str>) {
+    seed_hooks(workspace, SESSION_NOTE, prompt_answer);
+}
+
+/// [`seed_workspace`], with the session hook printing `session_answer`.
+fn seed_hooks(workspace: &Path, session_answer: &str, prompt_answer: Option<&str>) {
     std::fs::write(workspace.join("lib.rs"), "pub fn hello() {}\n").expect("source file");
     let log = workspace.join("events.jsonl");
     let record = format!("cat >> '{0}'; echo >> '{0}'", log.display());
-    let session_start = format!("{record}; echo '{SESSION_NOTE}'");
+    let session_start = format!("{record}; printf '%s\\n' '{session_answer}'");
     let prompt_submit = match prompt_answer {
         Some(answer) => format!("{record}; printf '%s\\n' '{answer}'"),
         None => record,
@@ -340,4 +345,141 @@ async fn a_prompt_hook_that_adds_nothing_sends_the_prompt_alone() {
             .all(|message| !message["content"].to_string().contains("Prompt context")),
         "{sent:?}"
     );
+}
+
+/// Every hook the run fires names the Stella that ran it, just as Cargo
+/// wrote the version. A hook reads that as proof this Stella reads the
+/// answers below.
+#[tokio::test]
+async fn every_hook_the_run_fires_names_its_stella_version() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let data = tempfile::tempdir().expect("data dir");
+    seed_workspace(workspace.path(), None);
+    let server = MockServer::start().await;
+    answering(&server, "fixed the parser").await;
+
+    let output = run_blocking(workspace.path(), data.path(), &server.uri(), &[PROMPT]).await;
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let events = hook_events(workspace.path());
+    assert_eq!(
+        event_names(&events),
+        ["SessionStart", "UserPromptSubmit"],
+        "{events:?}"
+    );
+    for event in &events {
+        assert_eq!(
+            event["stella_version"],
+            env!("CARGO_PKG_VERSION"),
+            "{event}"
+        );
+    }
+}
+
+/// The line the session hook shows the person.
+const SESSION_LINE: &str = "Oxagen: steering for acme/payments loaded";
+
+/// The line the prompt hook shows the person.
+const PROMPT_LINE: &str = "Oxagen: this prompt is filed under acme/payments";
+
+/// Hooks that answer the way Claude Code reads them send the model their
+/// text alone and show the person their lines. Each line is one line on
+/// stderr. It is not on stdout, where a JSON run prints one document, and
+/// the model never sees it.
+#[tokio::test]
+async fn claude_code_answers_send_their_text_and_show_their_lines_on_stderr() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let data = tempfile::tempdir().expect("data dir");
+    let session = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": STEERING,
+        },
+        "systemMessage": SESSION_LINE,
+    })
+    .to_string();
+    let prompt = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "picked: acme/payments",
+        },
+        "systemMessage": PROMPT_LINE,
+    })
+    .to_string();
+    seed_hooks(workspace.path(), &session, Some(&prompt));
+    let server = MockServer::start().await;
+    answering(&server, "fixed the parser").await;
+
+    let args = ["--output-format", "json", PROMPT];
+    let output = run_blocking(workspace.path(), data.path(), &server.uri(), &args).await;
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let lines = stderr(&output);
+    for line in [SESSION_LINE, PROMPT_LINE] {
+        assert!(
+            lines
+                .lines()
+                .any(|shown| shown == format!("stella: {line}")),
+            "{line} is one line on stderr: {lines}"
+        );
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let _: Value = serde_json::from_str(&stdout).expect("stdout is one JSON document");
+    assert!(
+        !stdout.contains(SESSION_LINE) && !stdout.contains(PROMPT_LINE),
+        "{stdout}"
+    );
+
+    let bodies = requests(&server).await;
+    let sent = messages_of(bodies.first().expect("the run called the model"));
+    let system = sent[0]["content"].as_str().expect("a system prompt");
+    assert!(
+        system.ends_with(&format!("{SESSION_HEADER}{STEERING}")),
+        "only the session hook's text joins the system prompt: {system}"
+    );
+    let everything = serde_json::to_string(&sent).expect("messages encode");
+    for hidden in [
+        SESSION_LINE,
+        PROMPT_LINE,
+        "systemMessage",
+        "hookSpecificOutput",
+    ] {
+        assert!(
+            !everything.contains(hidden),
+            "{hidden} reached the model: {sent:?}"
+        );
+    }
+}
+
+/// A refusal's line is shown beside its reason, ahead of it, on stderr. It
+/// stays off stdout, so a JSON run's report never carries it.
+#[tokio::test]
+async fn a_refusals_line_is_shown_beside_its_reason() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let data = tempfile::tempdir().expect("data dir");
+    let refusal = serde_json::json!({
+        "action": "deny",
+        "reason": "Pick a workspace first.",
+        "systemMessage": PROMPT_LINE,
+    })
+    .to_string();
+    seed_workspace(workspace.path(), Some(&refusal));
+    let server = MockServer::start().await;
+    answering(&server, "never sent").await;
+
+    let args = ["--output-format", "json", PROMPT];
+    let output = run_blocking(workspace.path(), data.path(), &server.uri(), &args).await;
+
+    assert!(!output.status.success(), "a refused prompt fails the run");
+    let lines = stderr(&output);
+    let line = lines
+        .find(&format!("stella: {PROMPT_LINE}"))
+        .unwrap_or_else(|| panic!("the line is on stderr: {lines}"));
+    let reason = lines
+        .find("Pick a workspace first.")
+        .unwrap_or_else(|| panic!("the reason is on stderr: {lines}"));
+    assert!(line < reason, "the line comes ahead of the reason: {lines}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains(PROMPT_LINE), "{stdout}");
+    assert!(requests(&server).await.is_empty(), "no model call was made");
 }

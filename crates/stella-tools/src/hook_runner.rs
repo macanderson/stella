@@ -91,8 +91,21 @@ where
     Ok(command)
 }
 
+/// The version every payload this runner sends carries as `stella_version`.
+///
+/// This crate's own Cargo version, which is the `stella` binary's: every
+/// crate in the workspace takes `version.workspace = true`, so the two are
+/// one number. `stella-cli`'s `run_prompt_hooks_cli` suite holds them equal.
+/// Sent exactly as Cargo writes it, with no `v` in front and nothing after:
+/// a hook parses it as three dot-separated numbers.
+pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[async_trait]
 impl HookRunner for HostHookRunner {
+    fn host_version(&self) -> Option<&str> {
+        Some(HOST_VERSION)
+    }
+
     async fn run(
         &self,
         action: &HookAction,

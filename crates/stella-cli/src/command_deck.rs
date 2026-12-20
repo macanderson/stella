@@ -587,7 +587,13 @@ pub async fn run_deck_session(
     {
         let _ = deck_tx.send(system_notice(warning));
     }
-    let mut system_prompt = agent::with_session_hook_context(bare_prompt.clone(), cfg).await;
+    // A hook's `systemMessage` is a notice in the transcript, never stderr,
+    // which the deck's screen would hide.
+    let show = |message: &str| {
+        let _ = deck_tx.send(chrome_note(message.to_string()));
+    };
+    let mut system_prompt =
+        agent::with_session_hook_context_shown(bare_prompt.clone(), cfg, &show).await;
     // What the SessionStart hooks appended for the bound session. A model
     // switch rebuilds the prompt around the NEW model line and re-appends this
     // verbatim. A session switch runs the hooks again and replaces it.
@@ -1772,7 +1778,11 @@ pub async fn run_deck_session(
         // to idle exactly like a `Handled` command above; a `modify` rewrites
         // `prompt` in place, and any context the hooks added rides ahead of
         // the prompt's message below.
-        let (prompt, prompt_context) = match agent::user_prompt_submit_hook(cfg, &prompt).await {
+        let show = |message: &str| {
+            let _ = in_tx.send(chrome_note(message.to_string()));
+        };
+        let submitted_prompt = agent::user_prompt_submit_hook_shown(cfg, &prompt, &show).await;
+        let (prompt, prompt_context) = match submitted_prompt {
             Ok(submitted) => {
                 let context = submitted.context_message();
                 (submitted.text, context)
