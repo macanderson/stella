@@ -10,7 +10,7 @@
 //!   - [`HookEvent::SessionStart`] — runs once before the turn. Anything a
 //!     hook prints to stdout is appended to the system prompt as
 //!     additional context. A hook may print Claude Code's answer instead.
-//!     Then only its text joins ([`answer::session_start_answer`] holds
+//!     Then only its text joins (`answer::session_start_answer` holds
 //!     the rule).
 //!   - [`HookEvent::PreToolUse`] — runs before a tool executes. A non-zero
 //!     exit BLOCKS the tool — the model receives the hook's message
@@ -559,8 +559,8 @@ pub struct HookRunOutcome {
     /// contributing nothing all session.
     pub diagnostics: Vec<String>,
     /// The lines the hooks asked Stella to show the person, in hook order:
-    /// each answer's `systemMessage`, cleaned and cut by
-    /// [`answer::system_message`]. The model never reads them. The caller
+    /// each answer's `systemMessage`, cleaned and cut to
+    /// [`answer::SYSTEM_MESSAGE_BUDGET_CHARS`]. The model never reads them. The caller
     /// shows them whatever else happened.
     pub system_messages: Vec<String>,
 }
@@ -623,9 +623,11 @@ pub async fn run_hooks(
             match runner.run(action, &payload_json, &payload.cwd).await {
                 Ok(result) => {
                     let trimmed_stdout = result.stdout.trim();
-                    let answer = (result.exit_code == 0)
-                        .then(|| answer::read(payload.event, trimmed_stdout))
-                        .unwrap_or_default();
+                    let answer = if result.exit_code == 0 {
+                        answer::read(payload.event, trimmed_stdout)
+                    } else {
+                        answer::ReadAnswer::default()
+                    };
                     system_messages.extend(answer.message);
                     if let Some(why) = answer.ignored {
                         diagnostics.push(format!(

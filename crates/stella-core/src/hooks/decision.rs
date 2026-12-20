@@ -302,8 +302,8 @@ pub struct DecisionRun {
     /// refusal a later one gives.
     pub prompt_context: Option<String>,
     /// The lines the hooks asked Stella to show the person, in hook order:
-    /// each answer's `systemMessage`, cleaned and cut
-    /// ([`answer::system_message`]). The model never reads them.
+    /// each answer's `systemMessage`, cleaned and cut to
+    /// [`answer::SYSTEM_MESSAGE_BUDGET_CHARS`]. The model never reads them.
     ///
     /// Kept whatever the chain decides. On a refusal they go beside the
     /// reason, so the hook that refused can say more to the person than

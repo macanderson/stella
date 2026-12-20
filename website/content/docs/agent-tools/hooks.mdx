@@ -130,7 +130,7 @@ A hook can also answer the way Claude Code reads a `SessionStart` hook:
 {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Steering for this workspace: …"},"systemMessage":"Steering loaded for acme/payments"}
 ```
 
-Stella reads stdout this way only when all of it is one JSON object. That object must have a `systemMessage` key, or a `hookSpecificOutput` whose `hookEventName` is `"SessionStart"`. Then only `additionalContext` joins the system prompt, with the same heading and cap. The `systemMessage` is shown to you, not to the model. See [A line for you](#a-line-for-you). Nothing else in the object goes anywhere. Any other stdout is added just as it was printed, prose or JSON.
+stella reads stdout this way only when all of it is one JSON object. That object must have a `systemMessage` key, or a `hookSpecificOutput` whose `hookEventName` is `"SessionStart"`. Then only `additionalContext` joins the system prompt, with the same heading and cap. The `systemMessage` is shown to you, not to the model. See [A line for you](#a-line-for-you). Nothing else in the object goes anywhere. Any other stdout is added just as it was printed, prose or JSON.
 
 On `stella run`, the payload's `source` says how the session began: `"startup"` for a new session, or `"resume"` for one that [`stella run --resume`](/docs/commands/run#continue-a-session) continues. A recorder reads it to tell a continued session from a new one.
 
@@ -223,7 +223,7 @@ Every hook receives one JSON document on stdin. Here's its shape:
     String, present when the host knows the session. On `stella run`, it's the session's registry id, the one `stella resume --list` prints and `stella run --resume` takes. A self-driving drive puts its own id here.
   </OptionCard>
   <OptionCard name="stella_version">
-    String, present on every event. The version of the Stella that runs the hook, just as Cargo writes it: `0.9.540`, not `v0.9.540`. When a hook sees it, it knows this Stella shows a `systemMessage`. It also knows Stella reads Claude Code's `SessionStart` answer, and adds the `additionalContext` of a `UserPromptSubmit` answer to the turn.
+    String, present on every event. The version of the stella that runs the hook, just as Cargo writes it: `0.9.540`, not `v0.9.540`. When a hook sees it, it knows this stella shows a `systemMessage`. It also knows stella reads Claude Code's `SessionStart` answer, and adds the `additionalContext` of a `UserPromptSubmit` answer to the turn.
   </OptionCard>
   <OptionCard name="source">
     String, present on `SessionStart` from `stella run`. `"startup"` for a new session, or `"resume"` for one `stella run --resume` continues.
@@ -364,9 +364,9 @@ Any hook's JSON answer may carry a top-level `systemMessage` string. It can sit 
 { "action": "deny", "reason": "Pick a workspace first.", "systemMessage": "Run oxagen pick, then send the prompt again." }
 ```
 
-Stella shows that line to you and never to the model. `stella run` writes it to stderr as `stella: <line>`, one line each. It never goes to stdout, so `--output-format json` still prints one document there. Interactive mode and the deck show it as a note in the transcript. It is shown whatever the hook decided. On a `deny` it sits beside the reason. Stella turns control characters into spaces. It cuts the line at 2,000 characters.
+stella shows that line to you and never to the model. `stella run` writes it to stderr as `stella: <line>`, one line each. It never goes to stdout, so `--output-format json` still prints one document there. Interactive mode and the deck show it as a note in the transcript. It is shown whatever the hook decided. On a `deny` it sits beside the reason. stella turns control characters into spaces. It cuts the line at 2,000 characters.
 
-The line shows for `SessionStart`, `UserPromptSubmit`, and the loop's own events. A hook that runs inside a turn may send one too: `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, and the two `Subagent` events. Stella reads that line but does not show it yet. It never reaches the model.
+The line shows for `SessionStart`, `UserPromptSubmit`, and the loop's own events. A hook that runs inside a turn may send one too: `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, and the two `Subagent` events. stella reads that line but does not show it yet. It never reaches the model.
 
 ### Logging tool results
 
