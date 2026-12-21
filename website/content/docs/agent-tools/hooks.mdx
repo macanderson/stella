@@ -366,7 +366,7 @@ Any hook's JSON answer may carry a top-level `systemMessage` string. It can sit 
 
 stella shows that line to you and never to the model. `stella run` writes it to stderr as `stella: <line>`, one line each. It never goes to stdout, so `--output-format json` still prints one document there. Interactive mode and the deck show it as a note in the transcript. It is shown whatever the hook decided. On a `deny` it sits beside the reason. stella turns control characters into spaces. It cuts the line at 2,000 characters.
 
-Every event shows its line. That holds for the hooks inside a turn too: `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, and the two `Subagent` events. Their lines join the run's event stream as `hook_message` events. Each one names its hook in `event` and holds the line in `message`. `--output-format stream-json` prints them like any other event. `stella run` and interactive mode print each on stderr as `stella: <line>` as it arrives. The deck draws each as a note, not a warning. The model never reads the event stream, so the line never gets to it.
+Every event shows its line. That holds for the hooks inside a turn too: `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, and the two `Subagent` events. Their lines join the run's event stream as `hook_message` events. Each one names its hook in `event` and holds the line in `message`. `--output-format stream-json` prints them like any other event. `--output-format json` leaves them out of its `events` list. `stella run` and interactive mode print each on stderr as `stella: <line>` as it arrives. The deck draws each as a note, not a warning. The model never reads the event stream, so the line never gets to it.
 
 ### Logging tool results
 
