@@ -482,7 +482,7 @@ fn is_corruption(error: &GraphError) -> bool {
         code.code,
         rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
     ) || matches!(
-        code.extended_code & 0xff,
+        code.extended_code.get() & 0xff,
         x if x == rusqlite::ffi::SQLITE_CORRUPT || x == rusqlite::ffi::SQLITE_NOTADB
     )
 }
