@@ -79,6 +79,7 @@ pub(crate) struct RawRunSummary {
 /// `events` is the turn's full journal — the same objects `stream-json` would
 /// have emitted line by line — and is consumed rather than borrowed because it
 /// is both the envelope's `events` array and the source of `files_touched`.
+/// The array leaves out the lines hooks wrote for the person ([`reported`]).
 pub(super) fn print_json_summary(
     cfg: &Config,
     outcome: &TurnOutcome,
@@ -106,7 +107,7 @@ pub(super) fn print_json_summary(
         // Read after the execution has been closed out, which is where the
         // count is moved (`agent::turn_close::close_turn`).
         audit_records_incomplete: dropped_audit_writes(),
-        events,
+        events: reported(events),
     };
     println!(
         "{}",
@@ -114,6 +115,16 @@ pub(super) fn print_json_summary(
             .unwrap_or_else(|e| format!("{{\"status\":\"error\",\"reason\":\"serialize: {e}\"}}"))
     );
     crate::note_json_summary_emitted();
+}
+
+/// The journal as the summary prints it: every event but a hook's line.
+///
+/// A `HookMessage` is for the person, and the renderer has already shown it
+/// on stderr. A json run's stdout never carries it. `stream-json` still
+/// prints the event, for a reader that wants it.
+fn reported(mut events: Vec<AgentEvent>) -> Vec<AgentEvent> {
+    events.retain(|event| !matches!(event, AgentEvent::HookMessage { .. }));
+    events
 }
 
 /// The file-touch envelope, folded from this turn's `FileChange` events.
@@ -238,6 +249,28 @@ mod tests {
         assert_eq!(rows[0]["lines_added"], 12);
         assert_eq!(rows[0]["lines_removed"], 3);
         assert_eq!(rows[0]["ops"], "modified");
+    }
+
+    /// A hook's line is on stderr already, so the summary leaves it out and
+    /// keeps every other event in order.
+    #[test]
+    fn the_summary_leaves_out_a_hooks_line_and_nothing_else() {
+        let kept = reported(vec![
+            change("a.rs", FileChangeKind::Created, 5, 0),
+            AgentEvent::HookMessage {
+                event: "Stop".into(),
+                message: "the run is filed under acme/payments".into(),
+            },
+            change("b.rs", FileChangeKind::Modified, 1, 1),
+        ]);
+        let paths: Vec<&str> = kept
+            .iter()
+            .map(|event| match event {
+                AgentEvent::FileChange { path, .. } => path.as_str(),
+                other => panic!("only the file changes stay: {other:?}"),
+            })
+            .collect();
+        assert_eq!(paths, ["a.rs", "b.rs"]);
     }
 
     #[test]

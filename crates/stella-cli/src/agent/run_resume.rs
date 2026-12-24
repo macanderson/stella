@@ -186,11 +186,12 @@ impl ResumedSession {
     /// it came from.
     ///
     /// The saved turns come back under today's `system_prompt`. A
-    /// `follow_up` joins them as the next user turn.
+    /// `follow_up` joins them as the next user turn: the context its
+    /// `UserPromptSubmit` hooks added, when they added any, then the prompt.
     pub(crate) fn conversation(
         &self,
         system_prompt: &str,
-        follow_up: Option<&str>,
+        follow_up: Option<&crate::agent::SubmittedPrompt>,
         workspace_root: &Path,
     ) -> (Vec<CompletionMessage>, String) {
         let restored = crate::session_persist::restore_conversation(
@@ -199,8 +200,8 @@ impl ResumedSession {
             system_prompt,
         );
         let mut messages = restored.messages;
-        if let Some(text) = follow_up {
-            messages.push(crate::attachments::user_message_in(text, workspace_root));
+        if let Some(submitted) = follow_up {
+            messages.extend(submitted.messages_in(workspace_root));
         }
         (messages, restored.note)
     }
@@ -395,12 +396,44 @@ mod tests {
 
         let next = Some("now add a test");
         let resumed = resume(None, Ok(Some(answered())), next).expect("a prompt is a turn");
-        let (messages, _) = resumed.conversation("today", resumed.prompt(), Path::new("/w"));
+        let submitted = resumed
+            .prompt()
+            .map(crate::agent::SubmittedPrompt::as_typed);
+        let (messages, _) = resumed.conversation("today", submitted.as_ref(), Path::new("/w"));
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[0].content, "today");
         assert_eq!(messages[3].role, MessageRole::User);
         assert_eq!(messages[3].content, "now add a test");
         assert_eq!(resumed.label(), "now add a test");
+    }
+
+    /// A follow-up whose prompt hooks added context joins as the context,
+    /// then the prompt as typed, so the resumed turn opens the way a new run's
+    /// first turn does.
+    #[test]
+    fn a_follow_up_carries_its_prompt_hook_context_ahead_of_the_prompt() {
+        let next = Some("now add a test");
+        let resumed = resume(None, Ok(Some(answered())), next).expect("a prompt is a turn");
+        let submitted = crate::agent::SubmittedPrompt {
+            text: "now add a test".to_string(),
+            context: Some("Workspace steering: spell it Oxagen.".to_string()),
+        };
+        let (messages, _) = resumed.conversation("today", Some(&submitted), Path::new("/w"));
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[3].role, MessageRole::User);
+        assert_eq!(
+            messages[3].content,
+            format!(
+                "{}Workspace steering: spell it Oxagen.",
+                crate::agent::PROMPT_HOOK_CONTEXT_HEADER
+            )
+        );
+        assert_eq!(messages[4].role, MessageRole::User);
+        assert_eq!(messages[4].content, "now add a test");
+        assert_eq!(
+            messages[0].content, "today",
+            "the system prompt is untouched"
+        );
     }
 
     /// A turn cut off before its answer goes on with no prompt.

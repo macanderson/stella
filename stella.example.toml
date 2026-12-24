@@ -268,11 +268,21 @@ scratch = "off"       # one whole group
 # `matcher` globs the TOOL name for the two ToolUse events; SessionStart ignores
 # it and runs every action. `timeoutMs` is camelCase, defaults to 60_000, and is
 # hard-capped at 600_000. The command receives the event payload as JSON on
-# stdin.
+# stdin, with `stella_version` on every event.
+#
+# Any hook may also print a top-level "systemMessage" in its JSON answer. It is
+# a line for you, never for the model: `stella run` writes it to stderr as
+# `stella: <line>`, and interactive mode and the deck show it as a note. A hook
+# inside a turn sends its line as a `hook_message` event too.
 #
 # TRUST: project-scope hooks are NOT loaded unless STELLA_PROJECT_HOOKS=1 or
 # STELLA_TRUST_PROJECT=1. A hook is arbitrary code execution on `git clone`.
 # -----------------------------------------------------------------------------
+# SessionStart stdout joins the system prompt as it was printed. A hook may
+# instead answer the way Claude Code reads one, with all of stdout one JSON
+# object: {"hookSpecificOutput":{"hookEventName":"SessionStart",
+# "additionalContext":"…"},"systemMessage":"…"}. Then only additionalContext
+# joins the prompt, and systemMessage is shown to you.
 [[hooks.SessionStart]]
   [[hooks.SessionStart.hooks]]
   type = "command"
@@ -290,6 +300,16 @@ matcher = "write_file"
   [[hooks.PostToolUse.hooks]]
   type = "command"
   command = "./scripts/fmt-on-write.sh"
+
+# UserPromptSubmit runs before each prompt becomes a turn, always after the
+# session's SessionStart. It may refuse the prompt, rewrite it, or print Claude
+# Code's {"hookSpecificOutput":{"hookEventName":"UserPromptSubmit",
+# "additionalContext":"…"}} to hand the model text beside the prompt. That text
+# opens the user turn ahead of the prompt and never touches the system prompt.
+[[hooks.UserPromptSubmit]]
+  [[hooks.UserPromptSubmit.hooks]]
+  type = "command"
+  command = "./scripts/prompt-context.sh"
 
 
 # -----------------------------------------------------------------------------

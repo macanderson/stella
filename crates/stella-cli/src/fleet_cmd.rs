@@ -794,6 +794,7 @@ async fn run_task(
         agent::build_system_prompt(&cfg, root, &active_rules),
         &cfg,
         attempt_durability.handle(),
+        &agent::show_hook_message_on_stderr,
     )
     .await;
     // A checkpoint under this attempt's own key means a prior attempt at this

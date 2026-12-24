@@ -740,6 +740,17 @@ pub fn inject_recall_block(messages: &mut Vec<CompletionMessage>, block: Option<
         }
         _ => messages.len(),
     };
+    // A prompt whose `UserPromptSubmit` hooks added context carries it in the
+    // message just ahead of it (`crate::agent::SubmittedPrompt`). The two are
+    // one user turn, so the block goes ahead of the pair, not between them.
+    let at = match at.checked_sub(1) {
+        Some(before)
+            if at < messages.len() && crate::agent::is_prompt_hook_context(&messages[before]) =>
+        {
+            before
+        }
+        _ => at,
+    };
     messages.insert(at, message);
     true
 }

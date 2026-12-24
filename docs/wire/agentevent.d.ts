@@ -2708,6 +2708,20 @@ export type AgentEvent = {
   ts?: number;
   type: "steering_withheld";
   withheld_by: Withholder;
+} | {
+  /**
+   * The hook event that answered, as hooks spell it, such as `Stop`.
+   */
+  event: string;
+  /**
+   * The line: one clean line of at most 2,000 characters.
+   */
+  message: string;
+  /**
+   * Wall-clock instant at which the sink wrote this line, in milliseconds since the Unix epoch (UTC). Stamped by the sink rather than carried by the event, so it is optional forever — a line recorded before the field existed has none — and it is not monotonic, so a consumer computing an elapsed offset must clamp a negative delta rather than trust it.
+   */
+  ts?: number;
+  type: "hook_message";
 };
 
 /**
@@ -2761,4 +2775,5 @@ export type KnownTypeTag =
   | "turn_complete"
   | "run_complete"
   | "steering_dropped"
-  | "steering_withheld";
+  | "steering_withheld"
+  | "hook_message";

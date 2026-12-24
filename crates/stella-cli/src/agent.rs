@@ -270,9 +270,10 @@ pub async fn run_interactive(cfg: &Config, budget_limit: Option<f64>) -> Result<
     // Built once per session and reused verbatim on /clear — the byte-stable
     // prefix (instructions + baked memories + SessionStart hook context) is
     // the prompt-cache contract (see build_system_prompt).
-    let system_prompt = with_session_hook_context(
+    let system_prompt = with_session_hook_context_shown(
         build_system_prompt(cfg, &cfg.workspace_root, &active_rules),
         cfg,
+        &show_hook_message_inline,
     )
     .await;
     let mut messages = vec![CompletionMessage::system(system_prompt.clone())];
@@ -474,17 +475,18 @@ pub async fn run_interactive(cfg: &Config, budget_limit: Option<f64>) -> Result<
                 continue;
             }
             // Same posture as the plain-prompt branch below.
-            let goal_owned = match user_prompt_submit_hook(cfg, goal).await {
-                Ok(goal) => goal,
-                Err(reason) => {
-                    println!(
-                        "  {} prompt rejected by a UserPromptSubmit hook: {reason}\n",
-                        "✗".red()
-                    );
-                    continue;
-                }
-            };
-            let goal: &str = &goal_owned;
+            let submitted_goal =
+                match user_prompt_submit_hook_shown(cfg, goal, &show_hook_message_inline).await {
+                    Ok(submitted) => submitted,
+                    Err(reason) => {
+                        println!(
+                            "  {} prompt rejected by a UserPromptSubmit hook: {reason}\n",
+                            "✗".red()
+                        );
+                        continue;
+                    }
+                };
+            let goal: &str = &submitted_goal.text;
             println!();
             // `/goal` binds the same wrapper plugin `stella goal` does
             // (`#3911`). Resolved per invocation rather than once for the
@@ -521,6 +523,11 @@ pub async fn run_interactive(cfg: &Config, budget_limit: Option<f64>) -> Result<
                     &cfg.steering_ledger,
                 );
             }
+            // The goal reaches the model through the wrapper's rounds, so what
+            // its prompt hooks added goes in here, after the recall block and
+            // ahead of everything the rounds append, the place it takes ahead
+            // of a typed prompt.
+            messages.extend(submitted_goal.context_message());
             // Everything the goal loop appends past here is this turn's work,
             // gating reflection on it (see `turn_warrants_reflection`).
             let turn_start = messages.len();
@@ -615,22 +622,22 @@ pub async fn run_interactive(cfg: &Config, budget_limit: Option<f64>) -> Result<
         // Fired on the resolved prompt — the expanded template for a
         // `/slug` invocation, the raw line otherwise — since that is the
         // text about to become this turn's user message.
-        let input_owned = match user_prompt_submit_hook(cfg, input).await {
-            Ok(input) => input,
-            Err(reason) => {
-                println!(
-                    "  {} prompt rejected by a UserPromptSubmit hook: {reason}\n",
-                    "✗".red()
-                );
-                continue;
-            }
-        };
-        let input: &str = &input_owned;
+        let submitted =
+            match user_prompt_submit_hook_shown(cfg, input, &show_hook_message_inline).await {
+                Ok(submitted) => submitted,
+                Err(reason) => {
+                    println!(
+                        "  {} prompt rejected by a UserPromptSubmit hook: {reason}\n",
+                        "✗".red()
+                    );
+                    continue;
+                }
+            };
+        let input: &str = &submitted.text;
 
-        messages.push(crate::attachments::user_message_in(
-            input,
-            &cfg.workspace_root,
-        ));
+        // The hooks' context, when they added any, then the prompt as typed.
+        // The recall block below lands ahead of the pair.
+        messages.extend(submitted.messages_in(&cfg.workspace_root));
         println!();
 
         let mut recall = crate::memory::OpeningRecall::default();

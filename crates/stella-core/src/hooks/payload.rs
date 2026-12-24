@@ -48,6 +48,19 @@ pub struct HookPayload {
     /// self-driving loop names its drive here, when a drive is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The version of the Stella that runs the hook, just as Cargo
+    /// writes it: `0.9.540`, not `v0.9.540`. It is on every event. The
+    /// chain sets it from [`super::HookRunner::host_version`] as the
+    /// payload goes out, so no maker of a payload sets it.
+    ///
+    /// **Ship this field with its two features, and never apart.** A hook
+    /// that sees it knows three things. This Stella adds the
+    /// `additionalContext` of a `UserPromptSubmit` answer to the turn. It
+    /// shows a hook's `systemMessage` to the person. And it reads the
+    /// `SessionStart` answer Claude Code reads. Oxagen's hooks answer in
+    /// those shapes only when this field is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stella_version: Option<String>,
     /// Present for `SessionStart` when the host knows how the session
     /// began: `startup` for a new one, `resume` for one continued by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,6 +138,16 @@ impl HookPayload {
         self
     }
 
+    /// Name the Stella that runs the hook. `None` leaves the field out.
+    ///
+    /// The two hook chains call this on each payload they send, with
+    /// [`super::HookRunner::host_version`]. A caller never needs to.
+    #[must_use]
+    pub fn with_stella_version(mut self, version: Option<&str>) -> Self {
+        self.stella_version = version.map(str::to_owned);
+        self
+    }
+
     /// Name the tool call this payload is about. A payload with no tool is
     /// returned as it was.
     #[must_use]
@@ -142,6 +165,7 @@ impl HookPayload {
             event,
             cwd,
             session_id: None,
+            stella_version: None,
             source: None,
             tool: None,
             tool_result: None,
@@ -525,6 +549,17 @@ mod tests {
     fn a_payload_with_no_tool_ignores_the_id() {
         let payload = HookPayload::stop("/w", "done").with_tool_use_id("call_1");
         assert_eq!(payload.tool, None);
+    }
+
+    /// The version goes out as Cargo wrote it. With none, the field is
+    /// left out.
+    #[test]
+    fn the_stella_version_crosses_as_given_and_is_left_out_when_absent() {
+        let named = HookPayload::stop("/w", "done").with_stella_version(Some("0.9.540"));
+        let json = serde_json::to_value(&named).expect("a payload serializes");
+        assert_eq!(json["stella_version"], "0.9.540");
+        let bare = serde_json::to_value(HookPayload::stop("/w", "done")).expect("serializes");
+        assert!(bare.get("stella_version").is_none(), "{bare}");
     }
 
     /// A payload written before the field existed still parses.

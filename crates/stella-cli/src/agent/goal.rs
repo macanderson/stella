@@ -147,22 +147,33 @@ pub(crate) async fn run_raw_one_shot(
         None => SessionPresence::announce(full_cfg, Some(prompt)),
     };
     presence.print_id();
+    // The session opens before its first prompt is judged, in the order
+    // Claude Code, interactive mode and the deck already fire the two events, so a
+    // recorder sees `SessionStart` first. Fired once the session is announced,
+    // so the payload carries its id. What the hooks print is held until the
+    // system prompt exists, further down, and appended there unchanged.
+    let source = match &resumed {
+        Some(_) => HookSessionSource::Resume,
+        None => HookSessionSource::Startup,
+    };
+    let session_start = SessionStartContext::fire(full_cfg, source).await;
     // A resumed run that adds no prompt submits none, so no hook judges one.
     let submits = resumed.as_ref().is_none_or(|s| s.prompt().is_some());
     // Fired before anything else is built: a provider, a tool registry, an
-    // MCP connection. So a denied prompt costs nothing but the hook itself.
-    let prompt_owned = if submits {
+    // MCP connection. So a denied prompt costs the session's two hooks,
+    // `SessionStart` and this one, and nothing else.
+    let submitted = if submits {
         match user_prompt_submit_hook(full_cfg, prompt).await {
-            Ok(prompt) => prompt,
+            Ok(submitted) => submitted,
             Err(reason) => {
                 presence.finish(stella_store::SessionStatus::Stopped, None);
                 return Err(crate::failure::CliFailure::error(reason));
             }
         }
     } else {
-        prompt.to_string()
+        SubmittedPrompt::as_typed(prompt)
     };
-    let prompt: &str = &prompt_owned;
+    let prompt: &str = &submitted.text;
     let bare = bare_loop_config(full_cfg);
     let cfg = &bare;
     // Resolved before the provider is built and before a single paid call: a
@@ -291,28 +302,21 @@ pub(crate) async fn run_raw_one_shot(
         println!("  {}\n", prompt.dimmed());
     }
 
-    let source = match &resumed {
-        Some(_) => HookSessionSource::Resume,
-        None => HookSessionSource::Startup,
-    };
-    let system_prompt = with_session_hook_context_from(
-        build_system_prompt(cfg, &cfg.workspace_root, &active_rules),
-        cfg,
-        source,
-    )
-    .await;
+    let system_prompt =
+        session_start.appended_to(build_system_prompt(cfg, &cfg.workspace_root, &active_rules));
+    // The prompt hooks' context opens the user turn, ahead of the prompt, and
+    // is saved with it, so `--resume` sends the model what this run sent.
     let mut messages = match &resumed {
         Some(session) => {
-            let follow_up = session.prompt().map(|_| prompt);
+            let follow_up = session.prompt().map(|_| &submitted);
             let root = &cfg.workspace_root;
             let (messages, note) = session.conversation(&system_prompt, follow_up, root);
             eprintln!("  {note}");
             messages
         }
-        None => vec![
-            CompletionMessage::system(system_prompt),
-            crate::attachments::user_message_in(prompt, &cfg.workspace_root),
-        ],
+        None => std::iter::once(CompletionMessage::system(system_prompt))
+            .chain(submitted.messages_in(&cfg.workspace_root))
+            .collect(),
     };
 
     // The self-improvement loop (memory.rs): recall relevant memories +

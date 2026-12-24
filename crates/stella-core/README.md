@@ -284,7 +284,14 @@ system message and the latest user message are never touched.
   `hooks.lifecycle` row pins that a second, engine-side owner never grows back.
   `UserPromptSubmit` is the same host obligation, fired from the CLI before
   each turn-starting prompt is accepted — the one event here that can `deny`
-  or `modify` before any `Engine` exists. `SubagentStart`/`SubagentStop` are
+  or `modify` before any `Engine` exists, and that can add context for the
+  model beside the prompt (`DecisionRun::prompt_context`, Claude Code's
+  `additionalContext`). Every door fires `SessionStart` before its first
+  `UserPromptSubmit`, the order Claude Code fires them in. A hook's
+  `systemMessage` comes back beside its decision for the host to show the
+  person, never the model. A hook inside a turn sends its line on the event
+  stream as `AgentEvent::HookMessage`. Every payload names the Stella that sent it
+  (`stella_version`), set where the payload goes out. `SubagentStart`/`SubagentStop` are
   the opposite case: they fire from inside this crate
   ([`src/subagent.rs`](src/subagent.rs)), around a child turn, observe-only.
 - **`Engine::assemble` is the only constructor,** and its `TurnCapabilities`

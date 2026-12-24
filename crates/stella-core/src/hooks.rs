@@ -9,7 +9,9 @@
 //!
 //!   - [`HookEvent::SessionStart`] — runs once before the turn. Anything a
 //!     hook prints to stdout is appended to the system prompt as
-//!     additional context.
+//!     additional context. A hook may print Claude Code's answer instead.
+//!     Then only its text joins (`answer::session_start_answer` holds
+//!     the rule).
 //!   - [`HookEvent::PreToolUse`] — runs before a tool executes. A non-zero
 //!     exit BLOCKS the tool — the model receives the hook's message
 //!     instead of running it. Since #2684 a hook may also print a
@@ -28,7 +30,9 @@
 //!     prompt, before any turn exists. Fired **host-side**, on
 //!     [`HookEvent::SessionStart`]'s own terms: this module only declares
 //!     the event and its payload. A `deny` rejects the prompt with the
-//!     hook's reason; a `modify` may rewrite the prompt text.
+//!     hook's reason. A `modify` may rewrite the prompt text. A hook may
+//!     also add text for the model to read next to the prompt
+//!     ([`decision::DecisionRun::prompt_context`]).
 //!   - [`HookEvent::SubagentStart`] / [`HookEvent::SubagentStop`] — run
 //!     around a child turn (`stella_core::subagent::run_sub_agent`).
 //!     Observe-only: nothing here vetoes or rewrites the child, mirroring
@@ -42,6 +46,12 @@
 //!
 //! Matchers are globs over the tool name for `PreToolUse`/`PostToolUse`;
 //! every other event ignores the matcher and runs every action.
+//!
+//! On any event, a hook's JSON answer may carry a `systemMessage`. That line
+//! is for the person, and the model never reads it. Both chains hand it back
+//! ([`HookRunOutcome::system_messages`],
+//! [`decision::DecisionRun::system_messages`]), and the host shows it. Every
+//! payload names the Stella that sent it ([`HookPayload::stella_version`]).
 //!
 //! # Two families, and why the second is here rather than in its own engine
 //!
@@ -81,6 +91,9 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+/// What an answer gives besides its decision: text for the model, and a line
+/// for the person.
+pub mod answer;
 pub mod decision;
 /// The JSON a hook command reads on stdin. Re-exported below, so every
 /// existing `stella_core::hooks::HookPayload` path still resolves.
@@ -411,6 +424,7 @@ impl Hooks {
     }
 }
 
+pub use answer::{HOOK_CONTEXT_BUDGET_CHARS, clamp_hook_context};
 pub use payload::{
     HookIssueInfo, HookIssueOutcome, HookPayload, HookPullRequestInfo, HookRunInfo,
     HookSessionSource, HookSubAgentInfo, HookSubAgentResult, HookToolInfo,
@@ -460,6 +474,26 @@ pub trait HookRunner: Send + Sync {
         payload_json: &str,
         cwd: &str,
     ) -> Result<HookExecResult, HookExecError>;
+
+    /// The version of the Stella this runner belongs to. Every payload it
+    /// is handed carries it as [`HookPayload::stella_version`]. `None`, the
+    /// default, leaves the field out, which is what a test double wants.
+    ///
+    /// The host answers rather than this crate, because the version a hook
+    /// needs is the program's, not a library's.
+    fn host_version(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// The payload as `runner` receives it on stdin: `payload` with the
+/// runner's [`HookRunner::host_version`] on it.
+///
+/// Both chains ([`run_hooks`] and [`decision::run_decision_hooks`]) build
+/// what they send here and nowhere else, so every event carries the version
+/// and no caller can forget it.
+pub(crate) fn as_sent(runner: &dyn HookRunner, payload: &HookPayload) -> HookPayload {
+    payload.clone().with_stella_version(runner.host_version())
 }
 
 /// Whether one matcher applies for `event` + the tool under consideration.
@@ -524,6 +558,11 @@ pub struct HookRunOutcome {
     /// errors — so a typo'd hook is visible instead of silently
     /// contributing nothing all session.
     pub diagnostics: Vec<String>,
+    /// The lines the hooks asked Stella to show the person, in hook order:
+    /// each answer's `systemMessage`, cleaned and cut to
+    /// [`answer::SYSTEM_MESSAGE_BUDGET_CHARS`]. The model never reads them. The caller
+    /// shows them whatever else happened.
+    pub system_messages: Vec<String>,
 }
 
 impl HookRunOutcome {
@@ -531,12 +570,13 @@ impl HookRunOutcome {
         Self::default()
     }
 
-    fn blocked(reason: String, output: String) -> Self {
+    fn blocked(reason: String, output: String, system_messages: Vec<String>) -> Self {
         Self {
             blocked: true,
             reason: Some(reason),
             output,
             diagnostics: Vec::new(),
+            system_messages,
         }
     }
 }
@@ -572,17 +612,37 @@ pub async fn run_hooks(
         return HookRunOutcome::none();
     }
 
-    let payload_json = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+    let payload_json =
+        serde_json::to_string(&as_sent(runner, payload)).unwrap_or_else(|_| "{}".to_string());
     let mut outputs: Vec<String> = Vec::new();
     let mut diagnostics: Vec<String> = Vec::new();
+    let mut system_messages: Vec<String> = Vec::new();
 
     for matcher in selected {
         for action in &matcher.hooks {
             match runner.run(action, &payload_json, &payload.cwd).await {
                 Ok(result) => {
                     let trimmed_stdout = result.stdout.trim();
-                    if !trimmed_stdout.is_empty() {
-                        outputs.push(trimmed_stdout.to_string());
+                    let answer = if result.exit_code == 0 {
+                        answer::read(payload.event, trimmed_stdout)
+                    } else {
+                        answer::ReadAnswer::default()
+                    };
+                    system_messages.extend(answer.message);
+                    if let Some(why) = answer.ignored {
+                        diagnostics.push(format!(
+                            "hook `{}` printed context Stella cannot read, so it was dropped: \
+                             {why}",
+                            action.command
+                        ));
+                    }
+                    match answer.context {
+                        // Claude Code's answer: only its text reaches the model.
+                        Some(context) => outputs.extend(context),
+                        None if !trimmed_stdout.is_empty() => {
+                            outputs.push(trimmed_stdout.to_string());
+                        }
+                        None => {}
                     }
                     if result.exit_code != 0 {
                         if payload.event == HookEvent::PreToolUse {
@@ -594,7 +654,11 @@ pub async fn run_hooks(
                             } else {
                                 format!("hook `{}` exited {}", action.command, result.exit_code)
                             };
-                            return HookRunOutcome::blocked(reason, outputs.join("\n"));
+                            return HookRunOutcome::blocked(
+                                reason,
+                                outputs.join("\n"),
+                                system_messages,
+                            );
                         }
                         // Non-blocking event: the failure must still leave a
                         // trace (a broken hook silently contributing nothing
@@ -612,7 +676,11 @@ pub async fn run_hooks(
                 }
                 Err(err) => {
                     if payload.event == HookEvent::PreToolUse {
-                        return HookRunOutcome::blocked(err.to_string(), outputs.join("\n"));
+                        return HookRunOutcome::blocked(
+                            err.to_string(),
+                            outputs.join("\n"),
+                            system_messages,
+                        );
                     }
                     // PostToolUse/SessionStart never block, even on a hook
                     // that failed to run at all — keep going, but record
@@ -628,6 +696,7 @@ pub async fn run_hooks(
         reason: None,
         output: outputs.join("\n"),
         diagnostics,
+        system_messages,
     }
 }
 

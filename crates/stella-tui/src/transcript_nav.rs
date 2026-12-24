@@ -188,6 +188,7 @@ pub fn entry_fields(entry: &TranscriptEntry) -> Vec<&str> {
         // Free text a reader types into the find box. The handle that lost
         // its seat is what someone looks for after a skill did not fire.
         E::SteeringDropped { advisory } => vec![advisory],
+        E::HookMessage { message } => vec![message],
         E::Complete { model, .. } => vec![model],
         // Counts and a closed authority — the row carries no free text a
         // reader could type into a find box, and deliberately no filename.

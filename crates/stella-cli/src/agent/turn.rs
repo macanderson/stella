@@ -272,7 +272,8 @@ pub(crate) async fn run_turn(
 
     if format == OutputFormat::Json {
         // One final JSON object: the outcome summary plus the full event log
-        // (the same objects stream-json would have emitted line by line).
+        // (the same objects stream-json would have emitted line by line),
+        // less the hook lines already shown on stderr.
         summary::print_json_summary(cfg, &outcome, session, collected);
     }
 

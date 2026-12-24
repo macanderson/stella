@@ -25,6 +25,7 @@ use stella_protocol::{
 };
 
 mod block_rail;
+mod hook_message;
 mod host_rail;
 mod inline_diff;
 mod mutation_diff_e2e;

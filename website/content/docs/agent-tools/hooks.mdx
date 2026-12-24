@@ -40,7 +40,7 @@ Both groups live in the same `hooks` block and use the same vocabulary. Only a t
     Runs before an overflow-summarization round. A `deny` decision vetoes the round. A `modify` decision can steer the summarizer. The matcher is ignored.
   </OptionCard>
   <OptionCard name="UserPromptSubmit">
-    Runs when you submit a prompt, before any turn is built. **Blocking**: a `deny` rejects the prompt and no turn runs. A `modify` decision can rewrite the prompt text. The matcher is ignored.
+    Runs when you submit a prompt, before any turn is built. **Blocking**: a `deny` rejects the prompt and no turn runs. A `modify` decision can rewrite the prompt text, and Claude Code's `additionalContext` adds text beside it. The matcher is ignored.
   </OptionCard>
   <OptionCard name="SubagentStart">
     Runs when a sub-agent's turn is about to start. **Never blocks** — observe-only, the same posture as `PostToolUse`. The matcher is ignored.
@@ -122,9 +122,19 @@ While the loop polls, a repeated answer is only reported **once**. A pull reques
 
 ### `SessionStart`
 
-Runs once before the turn begins. Anything the hook prints to **stdout is appended to the system prompt** as extra context. This is a handy way to inject environment details, project conventions, or the current date into every session. The matcher is **ignored** for this event.
+Runs once before the turn begins. Anything the hook prints to **stdout is appended to the system prompt** as extra context. This is a handy way to inject environment details, project conventions, or the current date into every session. The text is cut at 10,000 characters, the same cap Claude Code uses, and a line at the end says it was cut. The matcher is **ignored** for this event.
+
+A hook can also answer the way Claude Code reads a `SessionStart` hook:
+
+```json title="stdout of a SessionStart hook"
+{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Steering for this workspace: …"},"systemMessage":"Steering loaded for acme/payments"}
+```
+
+stella reads stdout this way only when all of it is one JSON object. That object must have a `systemMessage` key, or a `hookSpecificOutput` whose `hookEventName` is `"SessionStart"`. Then only `additionalContext` joins the system prompt, with the same heading and cap. The `systemMessage` is shown to you, not to the model. See [A line for you](#a-line-for-you). Nothing else in the object goes anywhere. Any other stdout is added just as it was printed, prose or JSON.
 
 On `stella run`, the payload's `source` says how the session began: `"startup"` for a new session, or `"resume"` for one that [`stella run --resume`](/docs/commands/run#continue-a-session) continues. A recorder reads it to tell a continued session from a new one.
+
+`SessionStart` fires before the session's first `UserPromptSubmit` on every surface, `stella run` included, the order Claude Code uses. A recorder sees the session open before it sees a prompt. A prompt that `UserPromptSubmit` rejects has still run `SessionStart`, and nothing else: no model is called and no tool runs.
 
 ### `PreToolUse`
 
@@ -147,6 +157,14 @@ Runs before each overflow-summarization round (the model-written summary that re
 ### `UserPromptSubmit`
 
 Runs when you submit a prompt, before any turn is built. The prompt is in the payload's `prompt`. Print `{"action":"deny","reason":"…"}` and the prompt is rejected. No turn runs. Your reason is shown in its place. Print `{"action":"modify","payload":{"prompt":"…"}}` and the turn runs with the new text instead. A hook written for Claude Code works here too: its `{"decision":"block","reason":"…"}` or `{"continue":false,"stopReason":"…"}` rejects the prompt the same way, and its reason is shown. Use this to log every prompt, redact something before a model sees it, or block a prompt that matches a pattern you don't want run at all.
+
+A hook can also **add context** for the model without changing the prompt. Print Claude Code's answer:
+
+```json
+{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Steering for this workspace: …"}}
+```
+
+The text opens the user turn as its own message, under the heading `Prompt context (from UserPromptSubmit hooks):`, directly before the prompt. The prompt's own message is exactly what you typed, or what a `modify` rewrote it to. The system prompt is untouched, so the session's cached prefix stays the same. The context is saved with the turn, so `stella run --resume` sends the model what it saw the first time. Several hooks' context is joined in the order they ran, with a blank line between each, and the total is cut at 10,000 characters. The line saying so counts toward the 10,000. One document may both `modify` the prompt and add context. A document that adds context and also rejects the prompt rejects it, and the context is dropped with it. So is context from an earlier hook when a later one rejects or fails. A `hookSpecificOutput` that names another event, or whose `additionalContext` is not a string, adds nothing. The prompt still runs, and a warning names the hook.
 
 This runs **host-side**, before any `Engine` exists, the same job `SessionStart` already does. A hook that never ran, timed out, or exited non-zero **rejects the prompt too**. This is a permission gate like `PreToolUse`, so it fails closed instead of waving a broken hook through. A `require_approval` decision is refused the same way: like a `PreToolUse` call with no one there to answer it.
 
@@ -183,6 +201,7 @@ Every hook receives one JSON document on stdin. Here's its shape:
   "event": "PostToolUse",
   "cwd": "/path/to/workspace",
   "session_id": "ses-1763337600000-4242",
+  "stella_version": "0.9.540",
   "tool": {
     "name": "task_create",
     "input": { "subject": "Fix the auth redirect loop" },
@@ -202,6 +221,9 @@ Every hook receives one JSON document on stdin. Here's its shape:
   </OptionCard>
   <OptionCard name="session_id">
     String, present when the host knows the session. On `stella run`, it's the session's registry id, the one `stella resume --list` prints and `stella run --resume` takes. A self-driving drive puts its own id here.
+  </OptionCard>
+  <OptionCard name="stella_version">
+    String, present on every event. The version of the stella that runs the hook, just as Cargo writes it: `0.9.540`, not `v0.9.540`. When a hook sees it, it knows this stella shows a `systemMessage`. It also knows stella reads Claude Code's `SessionStart` answer, and adds the `additionalContext` of a `UserPromptSubmit` answer to the turn.
   </OptionCard>
   <OptionCard name="source">
     String, present on `SessionStart` from `stella run`. `"startup"` for a new session, or `"resume"` for one `stella run --resume` continues.
@@ -235,7 +257,7 @@ Every hook receives one JSON document on stdin. Here's its shape:
   </OptionCard>
 </CardGrid>
 
-A field that doesn't apply is **left out entirely**, not set to `null`. A `SessionStart` payload carries `event`, `cwd`, and, when the host has them, `session_id` and `source`. `toolResult` never shows up on a `PreToolUse` payload. A payload written before a field existed still parses: a missing `tool_use_id` reads as absent.
+A field that doesn't apply is **left out entirely**, not set to `null`. A `SessionStart` payload carries `event`, `cwd`, `stella_version`, and, when the host has them, `session_id` and `source`. `toolResult` never shows up on a `PreToolUse` payload. A payload written before a field existed still parses: a missing `tool_use_id` reads as absent.
 
 ### Matching an MCP call to its hooks
 
@@ -333,6 +355,18 @@ A hook that exits `0` can print **one JSON decision document** on stdout, either
 - **`allow`**, or any stdout that isn't a decision document, lets the chain continue. A chain that only modifies still ends up allowed. Precedence is fixed: an operator's deny beats everything, and `require_approval` beats any allow.
 
 If your stdout parses as JSON with an `action` key, it **must** be a well-formed decision. A typo there fails the check and denies the call, rather than silently allowing it.
+
+### A line for you
+
+Any hook's JSON answer may carry a top-level `systemMessage` string. It can sit beside a decision or stand alone:
+
+```json
+{ "action": "deny", "reason": "Pick a workspace first.", "systemMessage": "Run oxagen pick, then send the prompt again." }
+```
+
+stella shows that line to you and never to the model. `stella run` writes it to stderr as `stella: <line>`, one line each. It never goes to stdout, so `--output-format json` still prints one document there. Interactive mode and the deck show it as a note in the transcript. It is shown whatever the hook decided. On a `deny` it sits beside the reason. stella turns control characters into spaces. It cuts the line at 2,000 characters.
+
+Every event shows its line. That holds for the hooks inside a turn too: `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`, and the two `Subagent` events. Their lines join the run's event stream as `hook_message` events. Each one names its hook in `event` and holds the line in `message`. `--output-format stream-json` prints them like any other event. `--output-format json` leaves them out of its `events` list. `stella run` and interactive mode print each on stderr as `stella: <line>` as it arrives. The deck draws each as a note, not a warning. The model never reads the event stream, so the line never gets to it.
 
 ### Logging tool results
 

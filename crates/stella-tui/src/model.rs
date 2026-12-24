@@ -763,6 +763,13 @@ impl SessionModel {
                     advisory: advisory.clone(),
                 });
             }
+            // Its own row, never `push_text`: the model's next words must not
+            // run on into a line a hook wrote.
+            AgentEvent::HookMessage { message, .. } => {
+                self.transcript.push(TranscriptEntry::HookMessage {
+                    message: message.clone(),
+                });
+            }
             AgentEvent::SkillInjected {
                 name,
                 summary,

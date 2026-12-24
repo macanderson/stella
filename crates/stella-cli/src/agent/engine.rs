@@ -308,10 +308,14 @@ pub(crate) fn engine_config_for_kind(cfg: &Config, kind: &str) -> EngineConfig {
 /// diagnostics below must reach stderr, which the no-I/O engine cannot do.
 /// `stella-parity`'s `hooks.lifecycle` row pins that no second owner grows
 /// back.
+///
+/// What the hooks asked to show the person (`systemMessage`) goes to `show`,
+/// once, before this returns. It never joins the context.
 async fn session_start_hook_context(
     cfg: &Config,
     durability: &crate::durability::SessionDurability,
     source: Option<HookSessionSource>,
+    show: ShowHookMessage<'_>,
 ) -> Option<String> {
     let hooks = cfg.hooks.as_ref()?;
     let mut payload = HookPayload::session_start(cfg.workspace_root.display().to_string())
@@ -326,28 +330,59 @@ async fn session_start_hook_context(
     for diagnostic in &outcome.diagnostics {
         eprintln!("  ! SessionStart {diagnostic}");
     }
+    for message in &outcome.system_messages {
+        show(message.as_str());
+    }
     (!outcome.output.is_empty()).then_some(outcome.output)
 }
 
-/// Ceiling on hook-contributed session context, in chars (~1k tokens). Every
-/// other system-prompt section carries a budget (memories 16k, exploration
-/// index 2k, records 2k); this one had none, so a hook that cats a log file
-/// silently inflated every model call for the whole session — inside the
-/// cached prefix, where the write premium re-bills it on any miss.
-pub(crate) const SESSION_HOOK_CONTEXT_BUDGET_CHARS: usize = 4_000;
+/// Where a door shows the person a line a hook sent them: a hook's
+/// `systemMessage`. The model never reads it.
+///
+/// Each door picks its own. `stella run` and interactive mode write to the
+/// terminal ([`show_hook_message_on_stderr`], [`show_hook_message_inline`]).
+/// The deck puts a notice in its transcript, because a line written to the
+/// terminal under a full-screen view is lost.
+pub(crate) type ShowHookMessage<'a> = &'a (dyn Fn(&str) + Send + Sync);
 
-/// Head-clamp hook output to [`SESSION_HOOK_CONTEXT_BUDGET_CHARS`] with a
-/// visible marker — the same posture as every other budgeted prompt section:
-/// the truncation is stated in-band, never silent.
+/// One line on stderr: `stella: <message>`. For `stella run` and every door
+/// with no screen of its own. Never stdout, so a JSON run still prints one
+/// document there.
+pub(crate) fn show_hook_message_on_stderr(message: &str) {
+    eprintln!("stella: {message}");
+}
+
+/// A notice line in interactive mode's transcript, in the style of its own
+/// notes.
+pub(crate) fn show_hook_message_inline(message: &str) {
+    use colored::Colorize;
+    println!("  {} {message}", "▸".dimmed());
+}
+
+/// The line that ends a cut `SessionStart` context. It counts toward
+/// [`stella_core::hooks::HOOK_CONTEXT_BUDGET_CHARS`], so a cut context is
+/// never longer than the cap.
+const SESSION_HOOK_CONTEXT_TRUNCATED: &str =
+    "\n[… SessionStart hook output truncated at the session-context budget …]";
+
+/// Head-clamp hook output to [`stella_core::hooks::HOOK_CONTEXT_BUDGET_CHARS`]
+/// with a visible marker — the same posture as every other budgeted prompt
+/// section: the truncation is stated in-band, never silent. Output at the cap
+/// passes whole. Longer output keeps its head and ends with the marker, and
+/// the two together fill the cap exactly.
+///
+/// Every other system-prompt section has a budget (memories 16k, exploration
+/// index 2k, records 2k). This one had none, so a hook that cats a log file
+/// inflated every model call for the whole session, inside the cached prefix,
+/// where the write premium bills it again on any miss.
+///
+/// The cap is the one `UserPromptSubmit` context uses: 10,000 chars, the cap
+/// Claude Code puts on the text a hook adds for the model. It was 4,000 here,
+/// so a hook written for Claude Code lost the rest of its text. The cost is
+/// that the cached prefix can now carry up to 10,000 chars of hook text, still
+/// bounded and still byte-stable for the session.
 pub(crate) fn clamp_hook_context(context: &str) -> String {
-    let mut kept: String = context
-        .chars()
-        .take(SESSION_HOOK_CONTEXT_BUDGET_CHARS)
-        .collect();
-    if kept.chars().count() < context.chars().count() {
-        kept.push_str("\n[… SessionStart hook output truncated at the session-context budget …]");
-    }
-    kept
+    stella_core::hooks::clamp_hook_context(context, SESSION_HOOK_CONTEXT_TRUNCATED)
 }
 
 /// Append any `SessionStart` hook context to an assembled system prompt.
@@ -360,40 +395,80 @@ pub(crate) fn clamp_hook_context(context: &str) -> String {
 /// cached prefix on every new session, which is exactly the
 /// `CacheCause::PrefixInstability` the cache panel diagnoses. The clamp
 /// bounds the cost of that mistake; it cannot remove it.
+///
+/// A hook's `systemMessage` goes to stderr. A door with a screen of its own
+/// passes where it goes instead ([`with_session_hook_context_shown`]).
 pub(crate) async fn with_session_hook_context(system_prompt: String, cfg: &Config) -> String {
-    with_session_hook_context_for(system_prompt, cfg, &cfg.durability).await
+    with_session_hook_context_shown(system_prompt, cfg, &show_hook_message_on_stderr).await
 }
 
+/// [`with_session_hook_context`], with a hook's `systemMessage` sent to
+/// `show`.
+pub(crate) async fn with_session_hook_context_shown(
+    system_prompt: String,
+    cfg: &Config,
+    show: ShowHookMessage<'_>,
+) -> String {
+    with_session_hook_context_for(system_prompt, cfg, &cfg.durability, show).await
+}
+
+/// [`with_session_hook_context_shown`] for a session bound to `durability`,
+/// not to `cfg`'s own: a fleet worker or a deck lane.
 pub(crate) async fn with_session_hook_context_for(
     system_prompt: String,
     cfg: &Config,
     durability: &crate::durability::SessionDurability,
+    show: ShowHookMessage<'_>,
 ) -> String {
-    with_session_start(system_prompt, cfg, durability, None).await
+    SessionStartContext(session_start_hook_context(cfg, durability, None, show).await)
+        .appended_to(system_prompt)
 }
 
-/// [`with_session_hook_context`] for a door that knows how its session
-/// began. `stella run` says `startup` or `resume`, so a recorder can tell a
-/// continued session from a new one.
-pub(crate) async fn with_session_hook_context_from(
-    system_prompt: String,
-    cfg: &Config,
-    source: HookSessionSource,
-) -> String {
-    with_session_start(system_prompt, cfg, &cfg.durability, Some(source)).await
-}
+/// What `SessionStart` hooks printed for one session. It is captured when the
+/// session begins and appended to the system prompt once that prompt exists.
+///
+/// `stella run` needs the two halves apart. Claude Code, interactive mode and the
+/// deck each fire `SessionStart` before the first `UserPromptSubmit`, so a
+/// recorder sees the session open before its first prompt. `stella run`
+/// cannot assemble its system prompt that early, because the prompt reads the
+/// tool registry and the workspace rules, and those are built only after the
+/// prompt hook has let the prompt through. So the door fires the hooks first,
+/// holds their output here, and appends it later. The bytes are the ones
+/// [`with_session_hook_context`] appends: the same header and the same clamp,
+/// and [`session_start_hook_context`] is still the only code that fires the
+/// event.
+#[must_use = "the hooks have run; dropping this loses what they printed for the system prompt"]
+pub(crate) struct SessionStartContext(Option<String>);
 
-async fn with_session_start(
-    mut system_prompt: String,
-    cfg: &Config,
-    durability: &crate::durability::SessionDurability,
-    source: Option<HookSessionSource>,
-) -> String {
-    if let Some(context) = session_start_hook_context(cfg, durability, source).await {
-        system_prompt.push_str(SESSION_HOOK_CONTEXT_HEADER);
-        system_prompt.push_str(&clamp_hook_context(&context));
+impl SessionStartContext {
+    /// Fire `SessionStart` for a door that knows how its session began.
+    /// `stella run` says `startup` or `resume`, so a recorder can tell a
+    /// continued session from a new one.
+    ///
+    /// A hook's `systemMessage` goes to stderr as the hooks finish, ahead of
+    /// anything the run prints after.
+    pub(crate) async fn fire(cfg: &Config, source: HookSessionSource) -> Self {
+        Self(
+            session_start_hook_context(
+                cfg,
+                &cfg.durability,
+                Some(source),
+                &show_hook_message_on_stderr,
+            )
+            .await,
+        )
     }
-    system_prompt
+
+    /// Append the captured output to an assembled system prompt under
+    /// [`SESSION_HOOK_CONTEXT_HEADER`], clamped by [`clamp_hook_context`]. A
+    /// session whose hooks printed nothing keeps its prompt as it was.
+    pub(crate) fn appended_to(self, mut system_prompt: String) -> String {
+        if let Some(context) = self.0 {
+            system_prompt.push_str(SESSION_HOOK_CONTEXT_HEADER);
+            system_prompt.push_str(&clamp_hook_context(&context));
+        }
+        system_prompt
+    }
 }
 
 /// The hook-context section's opening bytes, named for the reason
@@ -403,28 +478,130 @@ async fn with_session_start(
 pub(crate) const SESSION_HOOK_CONTEXT_HEADER: &str =
     "\n\nSession context (from SessionStart hooks):\n";
 
+/// A prompt the `UserPromptSubmit` hooks let through, and what they added
+/// for the model to read beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SubmittedPrompt {
+    /// What the turn runs with: the prompt as typed, or a hook's `modify`
+    /// rewrite.
+    pub(crate) text: String,
+    /// The context the hooks added, Claude Code's
+    /// `hookSpecificOutput.additionalContext`. `stella-core` has already
+    /// folded the chain and clamped it
+    /// ([`stella_core::hooks::decision::DecisionRun::prompt_context`]).
+    /// `None` when no hook added any.
+    pub(crate) context: Option<String>,
+}
+
+impl SubmittedPrompt {
+    /// A prompt no hook judged: one a resumed run does not submit, or one
+    /// with no hooks configured.
+    pub(crate) fn as_typed(prompt: &str) -> Self {
+        Self {
+            text: prompt.to_string(),
+            context: None,
+        }
+    }
+
+    /// The user message that carries the hook context, or `None` when the
+    /// hooks added none. It goes directly ahead of the prompt's own message.
+    ///
+    /// The context rides the user turn, not the system prompt, for two
+    /// reasons. Claude Code puts it there, beside the prompt it was computed
+    /// for. And the system prompt must stay byte-stable for the whole session
+    /// (it is the cached prefix), while this text can change with every
+    /// prompt. A message of its own keeps the prompt's message exactly what
+    /// was typed. That is the message a session title, a recall query, and a
+    /// transcript read as the prompt. It also uses the shape the recall block
+    /// already uses, a user message just ahead of the prompt, so every
+    /// provider adapter already sends it. On the Anthropic API the two
+    /// consecutive user messages form one user turn with two text blocks:
+    /// the context, then the prompt.
+    pub(crate) fn context_message(&self) -> Option<CompletionMessage> {
+        self.context.as_deref().map(|context| {
+            CompletionMessage::user(format!("{PROMPT_HOOK_CONTEXT_HEADER}{context}"))
+        })
+    }
+
+    /// The messages this prompt opens its turn with: the hook context when
+    /// there is any, then the prompt, with its `@` mentions and attachments
+    /// resolved under `root`.
+    pub(crate) fn messages_in(&self, root: &std::path::Path) -> Vec<CompletionMessage> {
+        let mut messages: Vec<CompletionMessage> = self.context_message().into_iter().collect();
+        messages.push(crate::attachments::user_message_in(
+            self.text.as_str(),
+            root,
+        ));
+        messages
+    }
+}
+
+/// The opening bytes of the message that carries a prompt's hook context.
+/// It works like [`SESSION_HOOK_CONTEXT_HEADER`], one event later: it names
+/// the event the text came from, so the model reads it as context the
+/// workspace's hooks supplied, not as words the person typed.
+///
+/// It is plain English, not a bracketed engine marker
+/// (`stella_core::engine_markers::ENGINE_MARKERS`). The text comes from the
+/// operator's own hooks, speaking for the person's turn, which is where
+/// Claude Code places it. An engine marker would also have to be taught in
+/// both static system prompts, which would rewrite every session's cached
+/// prefix, including sessions that run no hooks.
+pub(crate) const PROMPT_HOOK_CONTEXT_HEADER: &str =
+    "Prompt context (from UserPromptSubmit hooks):\n";
+
+/// Whether `message` carries a prompt's hook context
+/// ([`SubmittedPrompt::context_message`]). The recall block reads this so it
+/// lands ahead of the context and the prompt, and never between them.
+pub(crate) fn is_prompt_hook_context(message: &CompletionMessage) -> bool {
+    message.role == stella_protocol::MessageRole::User
+        && message.tool_results.is_empty()
+        && message.content.starts_with(PROMPT_HOOK_CONTEXT_HEADER)
+}
+
 /// Fire `UserPromptSubmit` hooks for one prompt the user is about to send.
 /// This runs before any turn is built. No `Engine` exists yet, so this is
 /// where the event fires, not `driver::user_hooks`.
 ///
-/// `Ok(prompt)` is what the turn should run with: the caller's prompt as-is,
-/// or a hook's `modify` rewrite. `Err(reason)` means a hook denied it. The
-/// caller must reject the prompt, show `reason` to whoever typed it, and
-/// build no turn at all. This is the same fail-closed posture `PreToolUse`
-/// takes, one step earlier: a hook that never ran, or exited non-zero, is
-/// also a deny, through the shared [`resolve_precedence`] ladder.
+/// `Ok` is what the turn should run with: the caller's prompt as-is or a
+/// hook's `modify` rewrite, plus any context the hooks added for the model
+/// ([`SubmittedPrompt`]). The caller puts both in the turn, through
+/// [`SubmittedPrompt::messages_in`] or [`SubmittedPrompt::context_message`].
+/// `Err(reason)` means a hook denied it. The caller must reject the prompt,
+/// show `reason` to whoever typed it, and build no turn at all. This is the
+/// same fail-closed posture `PreToolUse` takes, one step earlier: a hook that
+/// never ran, or exited non-zero, is also a deny, through the shared
+/// [`resolve_precedence`] ladder.
 ///
 /// A `require_approval` decision is denied too, the same way `PreToolUse`
 /// answers one with no [`ApprovalRoute`] attached: this call site is
 /// host-side and has no route to park on yet.
 ///
+/// A hook's `systemMessage` goes to stderr, whatever the hooks decide. On a
+/// deny it is shown before the caller shows the reason, so the two sit side
+/// by side. A door with a screen of its own passes where it goes instead
+/// ([`user_prompt_submit_hook_shown`]).
+///
 /// [`ApprovalRoute`]: stella_core::hooks::decision::ApprovalRoute
 /// [`resolve_precedence`]: stella_core::hooks::decision::resolve_precedence
-pub(crate) async fn user_prompt_submit_hook(cfg: &Config, prompt: &str) -> Result<String, String> {
+pub(crate) async fn user_prompt_submit_hook(
+    cfg: &Config,
+    prompt: &str,
+) -> Result<SubmittedPrompt, String> {
+    user_prompt_submit_hook_shown(cfg, prompt, &show_hook_message_on_stderr).await
+}
+
+/// [`user_prompt_submit_hook`], with a hook's `systemMessage` sent to
+/// `show`.
+pub(crate) async fn user_prompt_submit_hook_shown(
+    cfg: &Config,
+    prompt: &str,
+    show: ShowHookMessage<'_>,
+) -> Result<SubmittedPrompt, String> {
     use stella_core::hooks::decision::{GateVerdict, OperatorPosture, run_decision_hooks};
 
     let Some(hooks) = cfg.hooks.as_ref() else {
-        return Ok(prompt.to_string());
+        return Ok(SubmittedPrompt::as_typed(prompt));
     };
     let run = run_decision_hooks(
         &HostHookRunner,
@@ -439,19 +616,24 @@ pub(crate) async fn user_prompt_submit_hook(cfg: &Config, prompt: &str) -> Resul
     for diagnostic in &run.diagnostics {
         eprintln!("  ! UserPromptSubmit {diagnostic}");
     }
+    for message in &run.system_messages {
+        show(message.as_str());
+    }
     match run.verdict(&OperatorPosture::NoOpinion, false) {
         GateVerdict::Deny { reason } => Err(reason),
         GateVerdict::RequireApproval { reason } => Err(format!(
             "a UserPromptSubmit hook requires approval ({reason}), and no interactive surface \
              is attached here to answer it; grant it via policy or edit the hook"
         )),
-        GateVerdict::Allow => Ok(run
-            .modify_payload
-            .as_ref()
-            .and_then(|payload| payload.get("prompt"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| prompt.to_string())),
+        GateVerdict::Allow => Ok(SubmittedPrompt {
+            text: run
+                .modify_payload
+                .as_ref()
+                .and_then(|payload| payload.get("prompt"))
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(|| prompt.to_string(), str::to_string),
+            context: run.prompt_context,
+        }),
     }
 }
 

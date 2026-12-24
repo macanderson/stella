@@ -220,12 +220,15 @@ pub(super) fn override_role_pins(cfg: &Config) -> Vec<(PipelineRole, RolePin)> {
 ///
 /// The hook reads the session ID from `cfg.durability`, so call this after the
 /// new session is bound there.
+///
+/// A hook's `systemMessage` goes to `show`, never into the prompt.
 pub(super) async fn adopt_session_hook_context(
     cfg: &Config,
     mut prompts: PromptPlane<'_>,
     hooks: HookPlane<'_>,
+    show: crate::agent::ShowHookMessage<'_>,
 ) {
-    *hooks.suffix = crate::agent::with_session_hook_context(String::new(), cfg).await;
+    *hooks.suffix = crate::agent::with_session_hook_context_shown(String::new(), cfg, show).await;
     refresh_prompts(
         cfg,
         &mut prompts,
@@ -718,6 +721,7 @@ mod tests {
                 pipeline_persona: false,
                 active_rules: &crate::rules::ResolvedRules::default(),
             },
+            &crate::agent::show_hook_message_on_stderr,
         )
         .await;
 

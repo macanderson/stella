@@ -344,6 +344,16 @@ pub(crate) fn spawn_renderer(
             } else {
                 event
             };
+            // A hook's line is for the person, so it goes to stderr as
+            // `stella: <line>` the moment it lands, on every format. Json
+            // mode's stdout stays one document, and a line about a long wait
+            // shows before the wait. Stream-json still sends the event.
+            let hook_line = if let AgentEvent::HookMessage { message, .. } = &event {
+                super::show_hook_message_on_stderr(message);
+                true
+            } else {
+                false
+            };
             match format {
                 // One line per event — the stable machine interface.
                 // Serialization of a protocol enum never fails; if it somehow
@@ -354,6 +364,9 @@ pub(crate) fn spawn_renderer(
                 // `RendererOutcome::events` below, so this arm prints nothing
                 // of its own.
                 OutputFormat::Json => {}
+                // Shown on stderr above. The frame and the cards skip it, so
+                // the person reads it once.
+                OutputFormat::Text if hook_line => {}
                 // One frame per turn, folded from the same events the cards
                 // below would each have printed. The two cannot both run: the
                 // frame restates every row, so a surface doing both prints the

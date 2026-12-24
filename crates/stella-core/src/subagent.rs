@@ -765,6 +765,11 @@ impl Engine<'_> {
         };
         let (hooks, runner) = handle.parts();
         let outcome = run_hooks(runner, Some(hooks), &payload).await;
+        crate::driver::user_hooks::send_hook_messages(
+            payload.event,
+            &outcome.system_messages,
+            Some(events),
+        );
         if !outcome.diagnostics.is_empty() {
             let _ = events.send(AgentEvent::Error {
                 message: format!(
