@@ -744,6 +744,18 @@ pub(crate) fn open_tool_calls(messages: &[CompletionMessage]) -> Vec<&ToolCall> 
     unanswered
 }
 
+/// Whether the next message has to answer a tool call.
+///
+/// Only the tail decides: the last assistant message and the results after
+/// it. An older open call already has another message behind it, so waiting
+/// for its answer, or adding one now, would not put the two side by side.
+pub(crate) fn tail_awaits_a_result(messages: &[CompletionMessage]) -> bool {
+    messages
+        .iter()
+        .rposition(|message| message.role != MessageRole::Tool)
+        .is_some_and(|last| !open_tool_calls(&messages[last..]).is_empty())
+}
+
 /// Append synthetic error `tool_result`s for every `tool_use` in `messages`
 /// that nothing has answered, so the history stays valid for reuse.
 ///
@@ -753,13 +765,14 @@ pub(crate) fn open_tool_calls(messages: &[CompletionMessage]) -> Vec<&ToolCall> 
 /// calls never ran) so a transcript reconstructed from events resolves every
 /// announced call the same way `messages` does.
 ///
-/// Shared by the two places a turn can stop holding an unanswered call: the
-/// cancellation check above, and the budget abort in
-/// `Engine::handle_committed_result` (which appends the assistant message
-/// carrying the calls it is about to refuse to dispatch, then closes them
-/// here). They differ only in `message`. Keeping one implementation matters
-/// because the failure mode is silent and delayed — a missed pairing is not
-/// noticed until the NEXT provider call rejects the history outright.
+/// Shared by every path that stops waiting for an answer: the cancellation
+/// check above, the aborts, the provider fallback, a steer or re-query that
+/// has to follow the call, and `Engine::handle_committed_result` (which
+/// appends the assistant message carrying the calls it is about to refuse to
+/// dispatch, then closes them here). They differ only in `message`. Keeping
+/// one implementation matters because the failure mode is silent and delayed
+/// — a missed pairing is not noticed until the NEXT provider call rejects the
+/// history outright.
 pub(crate) fn close_open_tool_calls(
     messages: &mut Vec<CompletionMessage>,
     message: &str,
@@ -771,9 +784,10 @@ pub(crate) fn close_open_tool_calls(
             .map(|call| ToolResult {
                 call_id: call.call_id.clone(),
                 // Every caller closes an open call here because the *engine*
-                // decided to stop the turn (cancel, budget abort, soft-stop,
-                // provider fallback) — working as designed, never a tool
-                // defect, so this is a policy-plane refusal, not `Internal`.
+                // decided not to run it (cancel, budget abort, soft-stop,
+                // provider fallback, a steer or re-query that has to follow
+                // it) — working as designed, never a tool defect, so this is
+                // a policy-plane refusal, not `Internal`.
                 output: ToolOutput::classified_error(
                     stella_protocol::ErrorClass::RefusedByPolicy,
                     message.to_string(),

@@ -202,6 +202,44 @@ async fn the_requery_port_sees_live_turn_evidence_and_its_block_lands_in_history
     );
 }
 
+/// A block answered while a caller's `tool_use` is still open goes behind the
+/// call's result.
+#[tokio::test]
+async fn a_requery_block_lands_behind_the_answer_to_an_open_call() {
+    let provider = ScriptedProvider {
+        script: TokioMutex::new(vec![text_result("done")]),
+    };
+    let tools = OkTools;
+    let sleeper = NoopSleeper;
+    let requery = RecordingRequery {
+        seen: std::sync::Mutex::new(Vec::new()),
+        answered: AtomicU32::new(0),
+        block: format!("{}\n\n- fresh", crate::receipts::RECALL_MARKER),
+    };
+    let seams = TurnCapabilities {
+        requery: Some(&requery),
+        ..TurnCapabilities::none()
+    };
+    let engine = Engine::assemble(&provider, &tools, EngineConfig::default(), &sleeper, seams);
+    let mut messages = super::budget_boundaries::transcript_with_an_unanswered_tool_call();
+    let mut budget = BudgetGuard::new(BudgetMode::Off, None, None);
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    let outcome = engine.run_turn(&mut messages, &mut budget, &tx).await;
+    assert!(
+        matches!(outcome, TurnOutcome::Completed { .. }),
+        "got {outcome:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.content.contains("- fresh")),
+        "the block must land: {messages:?}"
+    );
+    assert!(
+        super::budget_boundaries::the_next_message_answers_the_dangling_call(&messages),
+        "the block must not split the call from its result: {messages:?}"
+    );
+}
+
 /// After a `Some` answer the counter resets: the next consult reports
 /// `since_last_query == 0`, so a host's hysteresis can meter re-queries per
 /// answer rather than per turn.

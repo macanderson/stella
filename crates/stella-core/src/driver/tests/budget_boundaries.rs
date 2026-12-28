@@ -18,7 +18,7 @@ const DANGLING_CALL_ID: &str = "dangling-call";
 /// one after checking the version and never the pairing. Whatever produced it,
 /// the next provider call rejects it outright unless the abort that returned it
 /// closed the pairing first.
-fn transcript_with_an_unanswered_tool_call() -> Vec<CompletionMessage> {
+pub(super) fn transcript_with_an_unanswered_tool_call() -> Vec<CompletionMessage> {
     vec![
         CompletionMessage::system("sys"),
         CompletionMessage::user("the task"),
@@ -51,7 +51,7 @@ fn answers_the_dangling_call(messages: &[CompletionMessage]) -> bool {
 /// The message after the assistant that opened [`DANGLING_CALL_ID`] answers
 /// it. A later answer is not enough: a user message between the two is
 /// rejected.
-fn the_next_message_answers_the_dangling_call(messages: &[CompletionMessage]) -> bool {
+pub(super) fn the_next_message_answers_the_dangling_call(messages: &[CompletionMessage]) -> bool {
     let Some(opened) = messages.iter().position(|message| {
         message.role == MessageRole::Assistant
             && message

@@ -155,7 +155,7 @@ pub(crate) fn push_if_due(state: &mut crate::step::TurnState, now: std::time::In
         return;
     };
     let remaining_ms = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
-    if tail_awaits_a_result(&state.messages) {
+    if crate::step::tail_awaits_a_result(&state.messages) {
         state.deadline_notices.latch_budget(remaining_ms);
         return;
     }
@@ -164,18 +164,6 @@ pub(crate) fn push_if_due(state: &mut crate::step::TurnState, now: std::time::In
             .messages
             .push(stella_protocol::CompletionMessage::user(notice));
     }
-}
-
-/// Whether the next message has to answer a tool call.
-///
-/// Only the tail decides: the last assistant message and the results after
-/// it. An older open call already has another message behind it, so holding
-/// the notice back would not repair it and would silence the whole turn.
-fn tail_awaits_a_result(messages: &[stella_protocol::CompletionMessage]) -> bool {
-    messages
-        .iter()
-        .rposition(|message| message.role != stella_protocol::MessageRole::Tool)
-        .is_some_and(|last| !crate::step::open_tool_calls(&messages[last..]).is_empty())
 }
 
 /// The notice's marker prefix — one entry of
