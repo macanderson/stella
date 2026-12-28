@@ -717,13 +717,37 @@ impl TurnState {
     }
 }
 
-/// Append synthetic error `tool_result`s for every `tool_use` in `messages`
-/// that nothing has answered, so the history stays valid for reuse.
+/// The tool calls in `messages` that nothing has answered, oldest first.
 ///
 /// Pairing follows the same rule as `driver::loop_evidence`: a result claims
 /// the most recent still-unanswered call with a matching `call_id`, because
 /// providers only guarantee ids unique within one response and two of them
 /// mint `call_{ordinal}` fresh on every step.
+pub(crate) fn open_tool_calls(messages: &[CompletionMessage]) -> Vec<&ToolCall> {
+    let mut unanswered: Vec<&ToolCall> = Vec::new();
+    for entry in messages {
+        match entry.role {
+            MessageRole::Assistant => unanswered.extend(entry.tool_calls.iter()),
+            MessageRole::Tool => {
+                for result in &entry.tool_results {
+                    if let Some(position) = unanswered
+                        .iter()
+                        .rposition(|call| call.call_id == result.call_id)
+                    {
+                        unanswered.remove(position);
+                    }
+                }
+            }
+            MessageRole::System | MessageRole::User => {}
+        }
+    }
+    unanswered
+}
+
+/// Append synthetic error `tool_result`s for every `tool_use` in `messages`
+/// that nothing has answered, so the history stays valid for reuse.
+///
+/// Pairing is [`open_tool_calls`]'s.
 ///
 /// The results are mirrored onto the event stream (no `ToolStart` — these
 /// calls never ran) so a transcript reconstructed from events resolves every
@@ -742,24 +766,7 @@ pub(crate) fn close_open_tool_calls(
     events: &EventSender,
 ) {
     let tool_results: Vec<ToolResult> = {
-        let mut unanswered: Vec<&ToolCall> = Vec::new();
-        for entry in messages.iter() {
-            match entry.role {
-                MessageRole::Assistant => unanswered.extend(entry.tool_calls.iter()),
-                MessageRole::Tool => {
-                    for result in &entry.tool_results {
-                        if let Some(position) = unanswered
-                            .iter()
-                            .rposition(|call| call.call_id == result.call_id)
-                        {
-                            unanswered.remove(position);
-                        }
-                    }
-                }
-                MessageRole::System | MessageRole::User => {}
-            }
-        }
-        unanswered
+        open_tool_calls(messages)
             .into_iter()
             .map(|call| ToolResult {
                 call_id: call.call_id.clone(),
