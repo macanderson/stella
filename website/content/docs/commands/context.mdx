@@ -246,10 +246,10 @@ it as `stated`.
 ## Commands only you can run
 
 An agent can't run `keep`, `edit`, `amend`, `ignore` or `promote`, and it can't use `govern` to
-change anything. Running `govern` with no argument only reads, so an agent may. Each one records a
-decision that a person made. If an agent tries one in its shell, stella refuses and asks the agent
-to give you the command instead. `review`, `list`, `validate`, `explain` and `propose` stay open to
-agents.
+change anything. Each of these records a decision that a person made. If an agent tries one in its
+shell, stella refuses and asks the agent to give you the command instead. `review`, `list`,
+`validate`, `explain` and `propose` stay open to agents. So does `govern` with no argument, which
+only reads.
 
 This stops an agent from deciding by running a command. It is not a sandbox: an agent that can
 edit files can still edit the files in `.stella/rules/`. Review those changes in the pull request.
