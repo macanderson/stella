@@ -765,3 +765,43 @@ async fn each_replay_runs_under_its_own_call_id() {
     .collect();
     assert_eq!(ran, expected, "each replay runs under its own id");
 }
+
+/// A park is time spent waiting, and the next step does not wait again. The
+/// model asks to wait, the condition never changes, and the park gives up
+/// after 600s with about 60s of the deadline left. That is plenty for a step
+/// whose calls answer at once.
+#[tokio::test(start_paused = true)]
+async fn a_long_park_does_not_stop_the_short_step_after_it() {
+    let provider = ScriptedProvider {
+        id: "scripted".into(),
+        script: TokioMutex::new(vec![
+            Ok(ci_wait_call()),
+            Ok(text_result("CI is still running")),
+        ]),
+        calls: Arc::new(AtomicU32::new(0)),
+    };
+    let tools = ParkingTools::depositing(ci_wait_request(600), u32::MAX);
+    let sleeper = PausedSleeper;
+    let seams = TurnCapabilities::none();
+    let engine = Engine::assemble(&provider, &tools, EngineConfig::default(), &sleeper, seams);
+    let mut messages = vec![
+        CompletionMessage::system("sys"),
+        CompletionMessage::user("monitor CI and report"),
+    ];
+    let mut budget = BudgetGuard::new(BudgetMode::Off, None, None);
+    let started = sleeper.now();
+    budget.set_task_deadline(Some(started + std::time::Duration::from_secs(660)));
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    let outcome = engine.run_turn(&mut messages, &mut budget, &tx).await;
+
+    let waited = sleeper.now().duration_since(started);
+    assert!(
+        waited >= std::time::Duration::from_secs(600),
+        "the park must have run its course for this to test anything: {waited:?}"
+    );
+    assert!(
+        matches!(outcome, TurnOutcome::Completed { .. }),
+        "a 600s park is not what the next step costs: {outcome:?}"
+    );
+}

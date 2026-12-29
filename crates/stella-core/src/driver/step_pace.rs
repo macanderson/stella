@@ -10,9 +10,9 @@
 //! minutes, and the turn then starts a step it cannot finish.
 //!
 //! [`StepPace`] keeps three times. `model` is the model call by itself.
-//! `step` is the whole step: the same call, its tools, and any wait a tool
-//! asked for. `refused` is a call the provider turned down and is about to be
-//! asked again. The reserve is the largest of the three.
+//! `step` is the whole step: the same call and its tools. `refused` is a call
+//! the provider turned down and is about to be asked again. The reserve is the
+//! largest of the three.
 //!
 //! # Why the larger, and not the sum
 //!
@@ -35,6 +35,13 @@
 //! A backoff or a rate-limit wait before it is not part of the re-run. The
 //! next answer clears it. So does a swap to another provider, because it says
 //! nothing about that one's pace.
+//!
+//! # Why a park is left out
+//!
+//! A tool can park the turn to wait on something outside it, such as CI. The
+//! next step does not wait again. Counted here, one 10 minute park would keep
+//! 10 minutes for a step that needs seconds. The park still uses up the
+//! clock, and the deadline check reads that on its own.
 //!
 //! # Why the last step, and not a mean
 //!
@@ -83,8 +90,8 @@ impl StepPace {
         self.refused = None;
     }
 
-    /// Record how long one whole step took: the model call, the tools it
-    /// asked for, and any wait a tool asked the turn to take.
+    /// Record how long one whole step took: the model call and the tools it
+    /// asked for. The driver reads it before any park a tool asked for.
     pub(crate) fn observe_step(&mut self, took: Duration) {
         self.step = Some(took);
     }

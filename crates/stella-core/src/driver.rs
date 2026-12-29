@@ -832,17 +832,17 @@ impl<'a> Engine<'a> {
             return completed.into();
         }
 
+        // The whole step, tools but not the park: the reserve (`step_pace`).
+        state
+            .pace
+            .observe_step(self.sleeper.now().duration_since(step_started));
+
         // A tool may have asked to park the turn (#1471, `driver::waiting`):
         // the engine probes on its own clock and the model wakes to the
         // delta. `Some` only when cancelled while parked.
         if let Some(cancelled) = self.maybe_park(state, events).await {
             return cancelled;
         }
-
-        // The whole step, tools and park included: the reserve (`step_pace`).
-        state
-            .pace
-            .observe_step(self.sleeper.now().duration_since(step_started));
 
         // Advanced only by a step that committed and continued, so the index
         // a checkpoint carries is always "the step that runs next".
