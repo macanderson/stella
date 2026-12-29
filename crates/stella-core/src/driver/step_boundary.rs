@@ -32,6 +32,9 @@ pub(super) async fn consult_hosts(
 ) -> Option<StepOutcome> {
     if let Some(steering) = steering {
         for text in steering.drain_steering() {
+            // Before the event as well as the push, so a transcript rebuilt
+            // from events has the same order as `messages`.
+            crate::step::answer_open_tail(&mut state.messages, events);
             // The port's queue is fed by a host on a person's behalf — the
             // deck's `>` steer, `stella-serve`'s control channel — and by
             // nothing else. The engine's own two rungs push their text
@@ -82,6 +85,7 @@ pub(super) async fn consult_hosts(
         };
         match requery.requery(&signal).await {
             Some(block) => {
+                crate::step::answer_open_tail(&mut state.messages, events);
                 state.messages.push(CompletionMessage::user(block));
                 state.steps_since_requery = 0;
             }

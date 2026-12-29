@@ -676,12 +676,12 @@ impl<'a> Engine<'a> {
         }
         // The boundary's host consults — steering drain, soft stop, and the
         // #3243 Phase 3 re-query — in the order `step_boundary` documents.
-        deadline_notice::push_if_due(state, self.sleeper.now());
         if let Some(outcome) =
             step_boundary::consult_hosts(self.steering, self.requery, state, events).await
         {
             return outcome;
         }
+        deadline_notice::push_if_due(state, self.sleeper.now());
         if let Some(aborted) = self.check_budget(state, events) {
             return aborted.into();
         }

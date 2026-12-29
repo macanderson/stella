@@ -717,20 +717,74 @@ impl TurnState {
     }
 }
 
-/// Append synthetic error `tool_result`s for every `tool_use` in `messages`
-/// that nothing has answered, so the history stays valid for reuse.
+/// The tool calls in `messages` that nothing has answered, oldest first.
 ///
 /// Pairing follows the same rule as `driver::loop_evidence`: a result claims
 /// the most recent still-unanswered call with a matching `call_id`, because
 /// providers only guarantee ids unique within one response and two of them
 /// mint `call_{ordinal}` fresh on every step.
+pub(crate) fn open_tool_calls(messages: &[CompletionMessage]) -> Vec<&ToolCall> {
+    let mut unanswered: Vec<&ToolCall> = Vec::new();
+    for entry in messages {
+        match entry.role {
+            MessageRole::Assistant => unanswered.extend(entry.tool_calls.iter()),
+            MessageRole::Tool => {
+                for result in &entry.tool_results {
+                    if let Some(position) = unanswered
+                        .iter()
+                        .rposition(|call| call.call_id == result.call_id)
+                    {
+                        unanswered.remove(position);
+                    }
+                }
+            }
+            MessageRole::System | MessageRole::User => {}
+        }
+    }
+    unanswered
+}
+
+/// Whether the next message has to answer a tool call.
+///
+/// Only the tail decides: the last assistant message and the results after
+/// it. An older open call already has another message behind it, so waiting
+/// for its answer, or adding one now, would not put the two side by side.
+pub(crate) fn tail_awaits_a_result(messages: &[CompletionMessage]) -> bool {
+    messages
+        .iter()
+        .rposition(|message| message.role != MessageRole::Tool)
+        .is_some_and(|last| !open_tool_calls(&messages[last..]).is_empty())
+}
+
+/// The `ToolOutput::Error` that closes a `tool_use` caller-supplied history
+/// left open when a user message has to follow it, on a turn that carries on.
+const SUPERSEDED_TOOL_RESULT: &str =
+    "not executed — a new message arrived before the call was answered";
+
+/// Close an open call at the tail before a user message goes behind it. A
+/// provider rejects a result that is not the message right after its call.
+///
+/// For a message that cannot wait: a steer, a re-query block, a loop or stall
+/// steer, a restored working set. A drained steer lives nowhere but in the
+/// turn, so holding it back would lose it. Call this before the message's own
+/// event, so a transcript rebuilt from events keeps the order of `messages`.
+pub(crate) fn answer_open_tail(messages: &mut Vec<CompletionMessage>, events: &EventSender) {
+    if tail_awaits_a_result(messages) {
+        close_open_tool_calls(messages, SUPERSEDED_TOOL_RESULT, events);
+    }
+}
+
+/// Append synthetic error `tool_result`s for every `tool_use` in `messages`
+/// that nothing has answered, so the history stays valid for reuse.
+///
+/// Pairing is [`open_tool_calls`]'s.
 ///
 /// The results are mirrored onto the event stream (no `ToolStart` — these
 /// calls never ran) so a transcript reconstructed from events resolves every
 /// announced call the same way `messages` does.
 ///
-/// Shared by the two places a turn can stop holding an unanswered call: the
-/// cancellation check above, and the budget abort in
+/// Shared by every path that stops waiting for an answer: the cancellation
+/// check above, the aborts, the provider fallback, [`answer_open_tail`], and
 /// `Engine::handle_committed_result` (which appends the assistant message
 /// carrying the calls it is about to refuse to dispatch, then closes them
 /// here). They differ only in `message`. Keeping one implementation matters
@@ -742,31 +796,15 @@ pub(crate) fn close_open_tool_calls(
     events: &EventSender,
 ) {
     let tool_results: Vec<ToolResult> = {
-        let mut unanswered: Vec<&ToolCall> = Vec::new();
-        for entry in messages.iter() {
-            match entry.role {
-                MessageRole::Assistant => unanswered.extend(entry.tool_calls.iter()),
-                MessageRole::Tool => {
-                    for result in &entry.tool_results {
-                        if let Some(position) = unanswered
-                            .iter()
-                            .rposition(|call| call.call_id == result.call_id)
-                        {
-                            unanswered.remove(position);
-                        }
-                    }
-                }
-                MessageRole::System | MessageRole::User => {}
-            }
-        }
-        unanswered
+        open_tool_calls(messages)
             .into_iter()
             .map(|call| ToolResult {
                 call_id: call.call_id.clone(),
                 // Every caller closes an open call here because the *engine*
-                // decided to stop the turn (cancel, budget abort, soft-stop,
-                // provider fallback) — working as designed, never a tool
-                // defect, so this is a policy-plane refusal, not `Internal`.
+                // decided not to run it (cancel, budget abort, soft-stop,
+                // provider fallback, a user message that has to follow it) —
+                // working as designed, never a tool defect, so this is a
+                // policy-plane refusal, not `Internal`.
                 output: ToolOutput::classified_error(
                     stella_protocol::ErrorClass::RefusedByPolicy,
                     message.to_string(),

@@ -381,6 +381,7 @@ pub(super) fn check_loop_detection(
             None,
             loop_steer.remaining(),
         );
+        crate::step::answer_open_tail(messages, events);
         let _ = events.send(AgentEvent::Steered {
             text: text.clone(),
             cause: SteerCause::Loop,
@@ -645,6 +646,7 @@ fn steer_stalled_turn(
         return;
     }
     let text = stall_steer_text(stall_secs);
+    crate::step::answer_open_tail(messages, events);
     let _ = events.send(AgentEvent::Steered {
         text: text.clone(),
         cause: SteerCause::Stall,
