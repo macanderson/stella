@@ -18,7 +18,7 @@ use crate::candidates::NodeMeta;
 ///
 /// - [`query`](Self::query) is what *this* goal selected — in the CLI, the
 ///   domains owning the workspace files the goal named. It decides everything
-///   that varies per turn: what is left out ([`Self::partition`]), what ranks
+///   that varies per turn: what is left out (`partition`), what ranks
 ///   higher (`overlap_ranking`), and what may be admitted on domain overlap
 ///   (`evidence_ids`).
 /// - [`vocabulary`](Self::vocabulary) is every domain the workspace has. It

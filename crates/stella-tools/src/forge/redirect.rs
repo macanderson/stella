@@ -29,7 +29,7 @@
 //! audit states about itself. So `eval "gh pr $verb"` walks straight past it,
 //! as does an alias, or a script of some other name that calls `gh` inside.
 //! The spellings that keep the word `gh` in the line are read, and
-//! [`crate::command_words`] says which. It is a fence against the thing that
+//! `command_words` says which. It is a fence against the thing that
 //! really happens: a model reaching for the command it knows. It holds
 //! nothing in. What makes the footer sure is that the tools are the easier
 //! path, and that is what the refusal text is for.
