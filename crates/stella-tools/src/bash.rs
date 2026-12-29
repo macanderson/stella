@@ -792,16 +792,16 @@ mod tests {
     async fn a_shell_command_is_marked_as_started_by_a_model() {
         let out = Bash::new(None)
             .execute(
-                &serde_json::json!({
-                    "command": format!("echo \"[${}]\"", crate::person_decisions::AGENT_CHILD_ENV)
-                }),
+                // `bash` refuses a command that spells the whole name.
+                &serde_json::json!({ "command": "env | grep '^STELLA_AGENT_'" }),
                 &cx(std::env::temp_dir()),
             )
             .await;
         let ToolOutput::Ok { content, .. } = out else {
             panic!("expected ok, got: {out:?}");
         };
-        assert!(content.starts_with("[1]"), "{content}");
+        let marker = format!("{}=1", crate::person_decisions::AGENT_CHILD_ENV);
+        assert!(content.starts_with(&marker), "{content}");
     }
 
     #[tokio::test]

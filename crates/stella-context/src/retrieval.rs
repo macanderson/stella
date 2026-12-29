@@ -348,15 +348,21 @@ fn recall_blocking(
     if !q.excluded_ids.is_empty() {
         metas.retain(|m| !q.excluded_ids.contains(&m.public_id));
     }
-    let before_partition = metas.len();
-    metas.retain(|m| !excluded.contains(&m.id));
-    let out_of_scope_cut = before_partition - metas.len();
     // A node with no body is a graph endpoint: a file or a domain that exists
     // so edges have somewhere to land. It seeds the expansion below and is
     // never a frame, because a frame with nothing to read still costs a slot,
-    // and an anchored one is packed ahead of everything else.
-    excluded.extend(metas.iter().filter(|m| m.content_blank).map(|m| m.id));
+    // and an anchored one is packed ahead of everything else. It leaves before
+    // the partition is counted, so the count is of things a reader could miss.
+    let endpoints: Vec<i64> = metas
+        .iter()
+        .filter(|m| m.content_blank)
+        .map(|m| m.id)
+        .collect();
     metas.retain(|m| !m.content_blank);
+    let before_partition = metas.len();
+    metas.retain(|m| !excluded.contains(&m.id));
+    let out_of_scope_cut = before_partition - metas.len();
+    excluded.extend(endpoints);
 
     let meta_by_id: HashMap<i64, &NodeMeta> = metas.iter().map(|m| (m.id, m)).collect();
 

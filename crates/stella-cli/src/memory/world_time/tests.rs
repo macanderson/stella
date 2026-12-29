@@ -45,10 +45,18 @@ fn repository() -> tempfile::TempDir {
     dir
 }
 
-fn ending(root: &Path, held_since: i64) -> Ending {
-    let since = format_rfc3339(held_since);
-    let now = format_rfc3339(NOW);
-    endings(root, &[("src/gone.rs", &since)], &now, soon()).remove(0)
+/// Date `path`, whose file was there at `present_at` and gone by [`NOW`].
+fn ending_by(root: &Path, path: &str, present_at: i64, deadline: Instant) -> Ending {
+    let gone = Gone {
+        path,
+        present_at: &format_rfc3339(present_at),
+        by: &format_rfc3339(NOW),
+    };
+    endings(root, &[gone], deadline).remove(0)
+}
+
+fn ending(root: &Path, present_at: i64) -> Ending {
+    ending_by(root, "src/gone.rs", present_at, soon())
 }
 
 /// The witness. The end is the commit that deleted the file, and the scan's
@@ -82,10 +90,9 @@ fn a_workspace_below_the_repository_root_is_dated_too() {
     fs::remove_file(workspace.join(name)).unwrap();
     git(dir.path(), DELETED, &["commit", "-qam", "delete"]);
 
-    let since = format_rfc3339(ADDED);
-    let found = endings(&workspace, &[(name, &since)], &format_rfc3339(NOW), soon());
-    assert_eq!(found[0].at, format_rfc3339(DELETED));
-    assert_eq!(found[0].basis, ValidityEnd::Recorded);
+    let found = ending_by(&workspace, name, ADDED, soon());
+    assert_eq!(found.at, format_rfc3339(DELETED));
+    assert_eq!(found.basis, ValidityEnd::Recorded);
 }
 
 /// Deleted and not committed: Git has nothing to say, and the folder does.
@@ -117,7 +124,7 @@ fn a_removed_folder_is_dated_by_the_one_above_it() {
     );
 }
 
-/// A date before the anchor began cannot be when it ended. The commit and the
+/// A date from when the file was still there cannot be when it went. The commit and the
 /// folder both predate this one, so all that is left is that the scan looked.
 #[test]
 fn a_date_before_the_anchor_began_is_not_its_end() {
@@ -141,14 +148,8 @@ fn a_spent_deadline_falls_through_to_the_folder() {
     git(dir.path(), DELETED, &["rm", "-q", "src/gone.rs"]);
     git(dir.path(), DELETED, &["commit", "-qm", "delete"]);
     set_modified(dir.path(), FOLDER_CHANGED);
-    let since = format_rfc3339(ADDED);
-    let found = endings(
-        dir.path(),
-        &[("src/gone.rs", &since)],
-        &format_rfc3339(NOW),
-        Instant::now(),
-    );
-    assert_eq!(found[0].basis, ValidityEnd::NoLaterThan);
+    let found = ending_by(dir.path(), "src/gone.rs", ADDED, Instant::now());
+    assert_eq!(found.basis, ValidityEnd::NoLaterThan);
 }
 
 #[test]
@@ -160,4 +161,51 @@ fn an_existing_file_starts_at_its_modification_time() {
         Some(format_rfc3339(ADDED))
     );
     assert_eq!(modified_at(dir.path(), "src/never.rs"), None);
+}
+
+/// A session that ran out of time gave this anchor its folder's date. The next
+/// full check finds the commit.
+#[tokio::test]
+async fn validate_replaces_a_weak_end_date_with_the_commit() {
+    use stella_context::{ContextDelta, ContextStore, FixedClock, MemoryInput};
+
+    let dir = repository();
+    git(dir.path(), DELETED, &["rm", "-q", "src/gone.rs"]);
+    git(dir.path(), DELETED, &["commit", "-qm", "delete"]);
+
+    let db = stella_store::workspace_private_sqlite_path(dir.path(), "context.db").unwrap();
+    let store = ContextStore::open_with(
+        &db,
+        std::sync::Arc::new(stella_context::HashEmbedder::default()),
+        FixedClock::shared(ADDED),
+    )
+    .unwrap();
+    store
+        .upsert(
+            ContextDelta::new().with_memory(
+                MemoryInput::reflection("about gone", Vec::<String>::new())
+                    .with_anchors(["src/gone.rs"]),
+            ),
+        )
+        .await
+        .unwrap();
+    let edge = store.open_anchors().unwrap()[0].edge_id;
+    store
+        .end_anchor_validity(
+            edge,
+            &format_rfc3339(FOLDER_CHANGED),
+            ValidityEnd::NoLaterThan,
+        )
+        .unwrap();
+
+    crate::memory::anchor_scan::scan_stale_anchors(dir.path(), false).unwrap();
+    let basis = || store.ended_anchors().unwrap()[0].basis;
+    assert_eq!(basis(), Some(ValidityEnd::NoLaterThan), "a report only");
+
+    crate::memory::anchor_scan::scan_stale_anchors(dir.path(), true).unwrap();
+    assert_eq!(basis(), Some(ValidityEnd::Recorded));
+    assert_eq!(
+        store.ended_anchors().unwrap()[0].ended_at,
+        format_rfc3339(DELETED)
+    );
 }

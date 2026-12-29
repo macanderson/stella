@@ -9,9 +9,12 @@
 //! brings the dates. [`MemoryAnchor::held_since`] opens the interval and
 //! [`ContextStore::end_anchor_validity`] closes it.
 
+use rusqlite::OptionalExtension;
+
 use crate::error::ContextError;
 use crate::store::{
-    ContextStore, NodeInput, NodeKind, end_world_validity, insert_edge, open_anchors, upsert_node,
+    AnchorRow, ContextStore, NodeInput, NodeKind, end_world_validity, ended_anchors, insert_edge,
+    open_anchors, upsert_node,
 };
 
 use super::UpsertReceipt;
@@ -117,10 +120,41 @@ pub struct AnchorView {
     /// The text of the memory, or the summary of the episode. A report uses it
     /// to say what goes stale.
     pub source: String,
-    /// The first time an end date may name (RFC-3339). It is the anchor's
-    /// `valid_from`, or its `recorded_at` when it has none. A file deleted
-    /// before this was some other file at the same path.
+    /// When the anchor began to hold (RFC-3339): its `valid_from`, or its
+    /// `recorded_at` when it has none.
     pub held_since: String,
+    /// The first time an end date may name (RFC-3339). The file was still there
+    /// then, or the record says so. A file deleted before this was some other
+    /// file at the same path, or was deleted in another copy of the repository.
+    pub present_at: String,
+}
+
+impl From<AnchorRow> for AnchorView {
+    fn from(row: AnchorRow) -> Self {
+        Self {
+            edge_id: row.edge_id,
+            path: row
+                .uri
+                .strip_prefix("file://")
+                .unwrap_or(&row.uri)
+                .to_string(),
+            uri: row.uri,
+            source: row.source,
+            held_since: row.held_since,
+            present_at: row.present_at,
+        }
+    }
+}
+
+/// An anchor that is still believed and has stopped holding.
+#[derive(Debug, Clone)]
+pub struct EndedAnchor {
+    /// The anchor that ended.
+    pub anchor: AnchorView,
+    /// When it stopped (RFC-3339).
+    pub ended_at: String,
+    /// What that date rests on. `None` for one ended before this was stored.
+    pub basis: Option<ValidityEnd>,
 }
 
 impl ContextStore {
@@ -134,14 +168,77 @@ impl ContextStore {
         let conn = self.conn();
         Ok(open_anchors(&conn, ANCHOR_REL)?
             .into_iter()
-            .map(|a| AnchorView {
-                edge_id: a.edge_id,
-                path: a.uri.strip_prefix("file://").unwrap_or(&a.uri).to_string(),
-                uri: a.uri,
-                source: a.source,
-                held_since: a.held_since,
+            .map(AnchorView::from)
+            .collect())
+    }
+
+    /// Every anchor that stopped holding and has not started again, the one that
+    /// ended last first.
+    ///
+    /// The caller looks for each file. One that is back takes
+    /// [`ContextStore::reopen_anchor`].
+    pub fn ended_anchors(&self) -> Result<Vec<EndedAnchor>, ContextError> {
+        let conn = self.conn();
+        Ok(ended_anchors(&conn, ANCHOR_REL)?
+            .into_iter()
+            .map(|(row, ended_at, basis)| EndedAnchor {
+                anchor: row.into(),
+                ended_at,
+                basis: basis.as_deref().and_then(ValidityEnd::parse),
             })
             .collect())
+    }
+
+    /// Record that an ended anchor holds again, from `held_since`.
+    ///
+    /// This writes a new edge and leaves the old one as it is. The file was
+    /// there, then it was not, and now it is. A switch to a branch without the
+    /// file, and back, does that. Returns `false` when the anchor has not ended,
+    /// or already holds again.
+    ///
+    /// A file can come back with its old date. The new edge starts no sooner
+    /// than the old one ended, and no later than now.
+    pub fn reopen_anchor(
+        &self,
+        edge_id: i64,
+        held_since: Option<&str>,
+    ) -> Result<bool, ContextError> {
+        let now = self.clock().now_rfc3339();
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let ended: Option<(i64, i64, f64, String)> = tx
+            .query_row(
+                "SELECT src_id, dst_id, weight, valid_to FROM edge
+                 WHERE id = ?1 AND rel = ?2
+                   AND superseded_at IS NULL AND valid_to IS NOT NULL",
+                rusqlite::params![edge_id, ANCHOR_REL],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((src, dst, weight, ended_at)) = ended else {
+            return Ok(false);
+        };
+        if open_anchor_exists(&tx, src, ANCHOR_REL, dst)? {
+            return Ok(false);
+        }
+        let since = held_since
+            .unwrap_or(&now)
+            .min(now.as_str())
+            .max(ended_at.as_str());
+        insert_edge(
+            &tx,
+            ANCHOR_REL,
+            src,
+            dst,
+            weight,
+            &serde_json::json!({}),
+            Some(since),
+            None,
+            &now,
+            None,
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Record that an anchor stopped holding at `valid_to`, and what that date
@@ -149,8 +246,10 @@ impl ContextStore {
     ///
     /// This ends world time only. The memory was not wrong. Its file went away,
     /// so an `as_of` query still reports the anchor as believed. Returns
-    /// `false` if the anchor had an end already, so a second scan cannot move
-    /// the date.
+    /// `false` if the anchor had an end already and kept it, so a second scan
+    /// cannot move the date. A [`ValidityEnd::Recorded`] date replaces a weaker
+    /// one when it is no later. The weaker ones say "gone by then", so it agrees
+    /// with them and says more.
     ///
     /// A `valid_to` before the anchor's own start is moved up to it. See
     /// `store::edge::end_world_validity` for that rule, and for why this is not

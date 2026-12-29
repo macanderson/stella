@@ -89,8 +89,8 @@ pub use store::{
     MemoryLineageStats, MemoryRevision, NodeInput, NodeKind, NodeRow,
 };
 pub use writeback::{
-    ANCHOR_REL, AnchorView, ContextDelta, DomainInput, EpisodeInput, EpisodeOutcome, FactAssertion,
-    FactView, MemoryAnchor, MemoryInput, MemoryKind, OWNED_BY_REL, TaxonomyDomain,
+    ANCHOR_REL, AnchorView, ContextDelta, DomainInput, EndedAnchor, EpisodeInput, EpisodeOutcome,
+    FactAssertion, FactView, MemoryAnchor, MemoryInput, MemoryKind, OWNED_BY_REL, TaxonomyDomain,
     TaxonomySnapshot, UpsertReceipt, ValidityEnd,
 };
 

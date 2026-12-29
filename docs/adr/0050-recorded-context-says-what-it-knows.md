@@ -40,7 +40,10 @@ picks no domain leaves nothing out.
 when its file was last changed. A turn's anchor starts when the turn did. The
 anchor ends at the commit that deleted the file. If there is no such commit, it
 ends when the file's folder last changed. If that is no help, it ends at the
-clock of the scan. `valid_to_basis` says which of these it was.
+clock of the scan. `valid_to_basis` says which of these it was. A commit's date
+can replace a weaker one later. A memory's anchor never ends before the memory
+was written, since the file was there then. When a file comes back, its anchor
+starts again as a new edge, and the gap stays on record.
 
 **Fact correction.** `stella init` writes the list of domains as facts. Each
 path is owned by one domain. That fact has one value, so it goes through
@@ -51,7 +54,8 @@ is dropped, its fact ends.
 the ones it kept hidden. Only `stella memory restore` brings one back.
 
 **Decisions.** One table in `stella-tool-facts` lists the commands that record
-what a person decided. The `bash` tool reads the command and refuses them.
+what a person decided. The `bash` tool reads the command and refuses them. It
+also refuses a command that names the marker described next.
 Every command a model starts also carries `STELLA_AGENT_CHILD`. The CLI refuses
 when it sees that.
 
@@ -69,6 +73,8 @@ it.
 - The fence is not a sandbox. An agent runs as the same user as the person. A
   script can unset the variable. An agent can still edit the files under
   `.stella/rules/`. MCP servers do not carry the variable.
+- The `bash` tool reads a heredoc as a script, because it may be one. Text about
+  a refused command has to go through `write_file`.
 - A typed `--approver` is recorded as stated. Nothing checks it.
 - A goal that names no file picks no domain. Its recall runs over the whole
   workspace.
@@ -92,5 +98,6 @@ it.
 ## Cost
 
 Nothing new runs in the cloud, so it costs $0 a month. A scan for lost files
-runs one `git log`, for ten seconds at most. `context.db` moves to schema version
+runs one `git log`. It gets one second when a session starts and ten in
+`stella memory validate`. `context.db` moves to schema version
 15 the next time Stella opens it. That adds one view.

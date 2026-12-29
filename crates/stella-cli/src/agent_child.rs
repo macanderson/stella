@@ -14,7 +14,7 @@ use crate::proposals_cmd::ProposalsCmd;
 
 /// Refuse `command` if it records what a person decided and a model started it.
 pub(crate) fn refuse_person_decision(command: Option<&Command>) -> Result<(), String> {
-    let started_by_a_model = std::env::var_os(AGENT_CHILD_ENV).is_some_and(|set| !set.is_empty());
+    let started_by_a_model = std::env::var_os(AGENT_CHILD_ENV).is_some();
     match command.and_then(person_decision) {
         Some(decision) if started_by_a_model => Err(decision.refusal()),
         _ => Ok(()),
@@ -35,6 +35,11 @@ fn person_decision(command: &Command) -> Option<PersonDecision> {
                 ContextCmd::Amend { .. } => "amend",
                 ContextCmd::Ignore { .. } => "ignore",
                 ContextCmd::Promote { .. } => "promote",
+                ContextCmd::Govern {
+                    mode: None,
+                    separation: None,
+                    ..
+                } => return None,
                 ContextCmd::Govern { .. } => "govern",
                 ContextCmd::Review { .. }
                 | ContextCmd::List { .. }
@@ -88,7 +93,7 @@ mod tests {
         match (decision.group, decision.word) {
             ("context", "edit") => &["id", "--statement", "text"],
             ("context", "promote") => &["id", "--to", "advisory", "--reason", "why"],
-            ("context", "govern") => &[],
+            ("context", "govern") => &["team"],
             ("proposals" | "memory", "edit") => &["id", "text"],
             ("memory", "forget" | "retire" | "reaffirm") => &["id", "--reason", "why"],
             ("ingest", _) => &["AGENTS.md"],
@@ -116,6 +121,7 @@ mod tests {
     fn reading_and_ingesting_are_not_decisions() {
         for argv in [
             &["stella", "context", "review"][..],
+            &["stella", "context", "govern"],
             &["stella", "proposals", "refresh"],
             &["stella", "memory", "validate"],
             &["stella", "ingest", "AGENTS.md"],

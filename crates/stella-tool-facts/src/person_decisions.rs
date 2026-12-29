@@ -17,6 +17,7 @@
 ///
 /// The CLI reads it to tell a person at a terminal from an agent in a shell.
 /// Child processes inherit it, so a script's own `stella` call carries it too.
+/// Being set is what counts. An empty value still marks an agent.
 pub const AGENT_CHILD_ENV: &str = "STELLA_AGENT_CHILD";
 
 /// Mark `command` as one a model started.
@@ -64,6 +65,15 @@ pub const PERSON_DECISIONS: &[PersonDecision] = &[
 ];
 
 impl PersonDecision {
+    /// Does this command only read when it is given no arguments?
+    ///
+    /// `stella context govern` prints the current governance. With a mode or a
+    /// flag it changes it.
+    #[must_use]
+    pub fn reads_without_arguments(self) -> bool {
+        self.word == "govern"
+    }
+
     /// What an agent reads instead of the command's effect.
     pub fn refusal(self) -> String {
         format!(

@@ -9,7 +9,8 @@ use std::process::{Command, Output};
 
 const GOVERN: [&str; 4] = ["context", "govern", "team", "--yes"];
 
-fn stella(workspace: &Path, started_by_a_model: bool, args: &[&str]) -> Output {
+/// `marker` is what `STELLA_AGENT_CHILD` holds, or `None` when a person runs it.
+fn stella(workspace: &Path, marker: Option<&str>, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_stella"));
     command
         .current_dir(workspace)
@@ -18,8 +19,8 @@ fn stella(workspace: &Path, started_by_a_model: bool, args: &[&str]) -> Output {
         .env("PATH", "")
         .env("NO_COLOR", "1")
         .args(args);
-    if started_by_a_model {
-        command.env(stella_tools::person_decisions::AGENT_CHILD_ENV, "1");
+    if let Some(marker) = marker {
+        command.env(stella_tools::person_decisions::AGENT_CHILD_ENV, marker);
     }
     command.output().expect("spawn stella")
 }
@@ -29,13 +30,16 @@ fn a_model_cannot_change_governance_and_a_person_can() {
     let dir = tempfile::tempdir().expect("tempdir");
     let governance = dir.path().join(".stella/rules/governance.toml");
 
-    let refused = stella(dir.path(), true, &GOVERN);
-    assert!(!refused.status.success());
-    let said = String::from_utf8_lossy(&refused.stderr);
-    assert!(said.contains("a person's decision"), "{said}");
-    assert!(!governance.exists(), "a refused command writes nothing");
+    // An emptied marker is still a marker.
+    for marker in ["1", ""] {
+        let refused = stella(dir.path(), Some(marker), &GOVERN);
+        assert!(!refused.status.success(), "marker {marker:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(said.contains("a person's decision"), "{said}");
+        assert!(!governance.exists(), "a refused command writes nothing");
+    }
 
-    let allowed = stella(dir.path(), false, &GOVERN);
+    let allowed = stella(dir.path(), None, &GOVERN);
     assert!(allowed.status.success(), "{allowed:?}");
     assert!(governance.exists());
 }
@@ -43,6 +47,8 @@ fn a_model_cannot_change_governance_and_a_person_can() {
 #[test]
 fn a_model_can_still_read_what_is_pending() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let read = stella(dir.path(), true, &["context", "review"]);
-    assert!(read.status.success(), "{read:?}");
+    for args in [["context", "review"], ["context", "govern"]] {
+        let read = stella(dir.path(), Some("1"), &args);
+        assert!(read.status.success(), "{read:?}");
+    }
 }

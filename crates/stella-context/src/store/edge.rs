@@ -227,6 +227,10 @@ pub(crate) fn close_edge(
 /// The world interval may not invert, for the reason [`close_edge`] gives: a
 /// date before the edge's own `valid_from` moves up to it.
 ///
+/// An edge that has an end keeps it, with one exception. The other bases say
+/// "gone by then", so a `recorded` date that is no later agrees with them and
+/// says more. It replaces them.
+///
 /// Never deletes (`L-C3`): "what was true at T1" must still answer.
 pub(crate) fn end_world_validity(
     conn: &Connection,
@@ -238,15 +242,21 @@ pub(crate) fn end_world_validity(
         "UPDATE edge SET
              valid_to = MAX(COALESCE(valid_from, ?2), ?2),
              properties = json_set(COALESCE(properties, '{}'), '$.valid_to_basis', ?3)
-         WHERE id = ?1 AND valid_to IS NULL",
+         WHERE id = ?1
+           AND (valid_to IS NULL
+                OR (superseded_at IS NULL
+                    AND ?3 = 'recorded'
+                    AND ?2 <= valid_to
+                    AND COALESCE(json_extract(properties, '$.valid_to_basis'), '')
+                        <> 'recorded'))",
         params![edge_id, valid_to, basis],
     )?;
     Ok(changed > 0)
 }
 
-/// One anchor edge that is still open on both axes, with the target it names.
+/// One anchor edge that is still believed, with the target it names.
 #[derive(Debug, Clone)]
-pub(crate) struct OpenAnchor {
+pub(crate) struct AnchorRow {
     /// Edge rowid — what [`end_world_validity`] takes.
     pub edge_id: i64,
     /// The anchored node's `uri`, e.g. `file://stella-cli/src/agent.rs`.
@@ -256,6 +266,28 @@ pub(crate) struct OpenAnchor {
     pub source: String,
     /// The edge's `valid_from`, or its `recorded_at` when it has none.
     pub held_since: String,
+    /// The first instant the target can have gone. See [`ANCHOR_COLUMNS`].
+    pub present_at: String,
+}
+
+/// What [`anchor_row`] reads.
+///
+/// The last column is when the target was last known to be there. The writer of
+/// a memory looks at the file, so a memory's anchor held when it was recorded. A
+/// turn may delete a file it touched before its episode is written, so an
+/// episode's anchor is only known to have held when it started.
+const ANCHOR_COLUMNS: &str = "e.id, dst.uri, src.content, COALESCE(e.valid_from, e.recorded_at),
+    CASE src.kind WHEN 'memory' THEN MAX(COALESCE(e.valid_from, e.recorded_at), e.recorded_at)
+                  ELSE COALESCE(e.valid_from, e.recorded_at) END";
+
+fn anchor_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AnchorRow> {
+    Ok(AnchorRow {
+        edge_id: row.get(0)?,
+        uri: row.get(1)?,
+        source: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        held_since: row.get(3)?,
+        present_at: row.get(4)?,
+    })
 }
 
 /// Every `rel` anchor still believed *and* still holding in the world.
@@ -267,9 +299,9 @@ pub(crate) struct OpenAnchor {
 /// disappeared if `end_world_validity` were ever made unconditional.
 ///
 /// Returned in edge-id order so a scan's report is stable between runs.
-pub(crate) fn open_anchors(conn: &Connection, rel: &str) -> Result<Vec<OpenAnchor>, ContextError> {
-    let mut stmt = conn.prepare(
-        "SELECT e.id, dst.uri, src.content, COALESCE(e.valid_from, e.recorded_at)
+pub(crate) fn open_anchors(conn: &Connection, rel: &str) -> Result<Vec<AnchorRow>, ContextError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ANCHOR_COLUMNS}
          FROM edge e
          JOIN node dst ON dst.id = e.dst_id
          JOIN node src ON src.id = e.src_id
@@ -277,21 +309,43 @@ pub(crate) fn open_anchors(conn: &Connection, rel: &str) -> Result<Vec<OpenAncho
            AND e.superseded_at IS NULL
            AND e.valid_to IS NULL
            AND dst.uri IS NOT NULL
-         ORDER BY e.id",
-    )?;
-    let rows = stmt.query_map(params![rel], |r| {
-        Ok(OpenAnchor {
-            edge_id: r.get(0)?,
-            uri: r.get(1)?,
-            source: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-            held_since: r.get(3)?,
-        })
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row?);
-    }
-    Ok(out)
+         ORDER BY e.id"
+    ))?;
+    let rows = stmt.query_map(params![rel], anchor_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Each `rel` anchor that is still believed and has ended, with its `valid_to`
+/// and the basis of that date. The one that ended last comes first.
+///
+/// A record can have several anchors to one file, one for each time the file was
+/// there. Only the newest is returned, and only when it has ended. A record that
+/// was forgotten has none.
+pub(crate) fn ended_anchors(
+    conn: &Connection,
+    rel: &str,
+) -> Result<Vec<(AnchorRow, String, Option<String>)>, ContextError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ANCHOR_COLUMNS}, e.valid_to, json_extract(e.properties, '$.valid_to_basis')
+         FROM edge e
+         JOIN node dst ON dst.id = e.dst_id
+         JOIN node src ON src.id = e.src_id
+         WHERE e.rel = ?1
+           AND e.superseded_at IS NULL
+           AND e.valid_to IS NOT NULL
+           AND dst.uri IS NOT NULL
+           AND src.superseded_at IS NULL
+           AND NOT EXISTS (
+                 SELECT 1 FROM edge newer
+                  WHERE newer.src_id = e.src_id
+                    AND newer.dst_id = e.dst_id
+                    AND newer.rel = e.rel
+                    AND newer.superseded_at IS NULL
+                    AND newer.id > e.id)
+         ORDER BY e.valid_to DESC, e.id"
+    ))?;
+    let rows = stmt.query_map(params![rel], |r| Ok((anchor_row(r)?, r.get(5)?, r.get(6)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Fact edges as believed at a transaction-time instant. `as_of = None` means

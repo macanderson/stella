@@ -83,12 +83,13 @@ It also checks the **anchor edges** written by the reflection loop. When a lesso
 stella memory validate --end-stale
 ```
 
-`--end-stale` marks anchors that point to deleted files as invalid. This is the only thing this flag changes, and it's more limited than it sounds:
+`--end-stale` brings the anchors up to date. It ends an anchor whose file is gone, and starts an anchor again when its file is back. It changes nothing else:
 
 - The memory is **not retracted**. It wasn't wrong; the file just went away. `as_of` queries still return it, and `stella memory list` still shows it.
 - Only the edge's current validity ends. Live recall stops using that edge, but a question like "what was true last March" still gets answered correctly.
 - The end date is when the file went away, not when you ran the command. stella uses the commit that deleted the file. If Git has no such commit, it uses the last time the file's folder changed, which means the file was gone by then. If neither helps, it uses the time of the check. The output says which one it used.
-- Running it twice is safe. The second run reports no change instead of moving the date the file disappeared.
+- Running it twice is safe. The second run keeps the date the file went away. It replaces that date only when it finds the commit that deleted the file and the first run could not.
+- When a file comes back, for example after you switch branches, the anchor starts again from that point. The time the file was missing stays on record.
 
 <Callout type="info">
 stella only writes an anchor for a file that exists when the lesson is learned. If a filename

@@ -28,6 +28,17 @@ pub(crate) struct Ending {
     pub(crate) basis: ValidityEnd,
 }
 
+/// A path with no file, and the time its file can have gone in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Gone<'a> {
+    pub(crate) path: &'a str,
+    /// The file was still there at this time (RFC-3339).
+    pub(crate) present_at: &'a str,
+    /// The file was gone by this time (RFC-3339). For a new gap, that is the
+    /// clock of the scan.
+    pub(crate) by: &'a str,
+}
+
 /// When a file was last changed. An anchor to it starts then. `None` when the
 /// disk will not say.
 pub(crate) fn modified_at(root: &Path, path: &str) -> Option<String> {
@@ -39,38 +50,32 @@ fn unix_secs(at: SystemTime) -> Option<i64> {
     i64::try_from(at.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()
 }
 
-/// Say when each `(path, held_since)` went away, in order.
+/// Say when each file went away, in order.
 ///
-/// `now` is the scan's clock. No answer is later than that. Git runs once for
-/// the whole list and stops at `deadline`. The next source dates any path it did
-/// not get to.
-pub(crate) fn endings(
-    root: &Path,
-    missing: &[(&str, &str)],
-    now: &str,
-    deadline: Instant,
-) -> Vec<Ending> {
+/// No answer is later than [`Gone::by`]. Git runs once for the whole list and
+/// stops at `deadline`. The next source dates any path it did not get to.
+pub(crate) fn endings(root: &Path, missing: &[Gone<'_>], deadline: Instant) -> Vec<Ending> {
     let deleted = deletion_commits(root, missing, deadline).unwrap_or_default();
     missing
         .iter()
-        .map(|&(path, held_since)| {
-            // A date from before the anchor began is about some other file. It
-            // may have been deleted on another branch, or the folder may have
-            // been copied with its old times.
-            let usable = |at: &String| at.as_str() >= held_since && at.as_str() <= now;
-            if let Some(at) = deleted.get(path).cloned().filter(usable) {
+        .map(|gone| {
+            // A date from when the file was still here is about something else.
+            // The commit may have deleted it in another clone and been pulled
+            // later. The folder may have been copied with its old times.
+            let usable = |at: &String| at.as_str() >= gone.present_at && at.as_str() <= gone.by;
+            if let Some(at) = deleted.get(gone.path).cloned().filter(usable) {
                 return Ending {
                     at,
                     basis: ValidityEnd::Recorded,
                 };
             }
-            match folder_changed_at(root, path).filter(usable) {
+            match folder_changed_at(root, gone.path).filter(usable) {
                 Some(at) => Ending {
                     at,
                     basis: ValidityEnd::NoLaterThan,
                 },
                 None => Ending {
-                    at: now.to_owned(),
+                    at: gone.by.to_owned(),
                     basis: ValidityEnd::Observed,
                 },
             }
@@ -93,10 +98,10 @@ fn folder_changed_at(root: &Path, path: &str) -> Option<String> {
 /// that `HEAD` still has was deleted with no commit, so it gets no entry.
 fn deletion_commits(
     root: &Path,
-    missing: &[(&str, &str)],
+    missing: &[Gone<'_>],
     deadline: Instant,
 ) -> Option<HashMap<String, String>> {
-    let earliest = missing.iter().map(|(_, since)| *since).min()?;
+    let earliest = missing.iter().map(|gone| gone.present_at).min()?;
     let mut command = Command::new("git");
     command
         .arg("--literal-pathspecs")
@@ -122,8 +127,8 @@ fn deletion_commits(
     stella_tools::subprocess_env::scrub_spawn_std_env(&mut command);
 
     let mut revisions = String::from("HEAD\n--\n");
-    for (path, _) in missing {
-        revisions.push_str(path);
+    for gone in missing {
+        revisions.push_str(gone.path);
         revisions.push('\n');
     }
     let mut child = command.spawn().ok()?;

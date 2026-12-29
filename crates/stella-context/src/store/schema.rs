@@ -652,6 +652,7 @@ SELECT m.lineage AS lineage,
   JOIN node n
     ON n.uri = 'memory://' || m.lineage
    AND n.kind = 'memory'
+   AND n.superseded_at IS NULL
   JOIN node_domains nd ON nd.node_id = n.id
   JOIN domain d ON d.id = nd.domain_id;
 ";

@@ -48,7 +48,8 @@ pub(crate) use domain::{
     tag_node_domains, upsert_domain,
 };
 pub(crate) use edge::{
-    close_edge, edges_as_of, end_world_validity, insert_edge, neighbors_valid_at, open_anchors,
+    AnchorRow, close_edge, edges_as_of, end_world_validity, ended_anchors, insert_edge,
+    neighbors_valid_at, open_anchors,
 };
 pub(crate) use embedding::{
     blob_to_vector, embedding_exists, nodes_missing_embedding, store_embedding, vector_to_blob,

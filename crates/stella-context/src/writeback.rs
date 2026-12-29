@@ -24,7 +24,7 @@ use crate::warm;
 mod anchors;
 mod taxonomy;
 
-pub use anchors::{ANCHOR_REL, AnchorView, MemoryAnchor, ValidityEnd};
+pub use anchors::{ANCHOR_REL, AnchorView, EndedAnchor, MemoryAnchor, ValidityEnd};
 pub use taxonomy::{OWNED_BY_REL, TaxonomyDomain, TaxonomySnapshot};
 
 use anchors::anchor_to_files;

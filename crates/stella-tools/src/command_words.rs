@@ -3,14 +3,23 @@
 //! Two fences ask this before `bash` starts. One guards the `gh` commands that
 //! a forge tool took over ([`crate::forge::redirect`]). One guards the `stella`
 //! commands that record what a person decided ([`crate::person_decisions`]).
-//! Both read the text and no more. A call made by `eval`, an alias or a script
-//! is not seen.
+//! Both read the text and no more. A call made by an alias or a script is not
+//! seen.
 
-use stella_tool_facts::person_decisions::PERSON_DECISIONS;
+use stella_tool_facts::person_decisions::{AGENT_CHILD_ENV, PERSON_DECISIONS};
 
 /// Refuse a command that runs a `stella` subcommand only a person may run.
 /// `None` means run it.
+///
+/// A command that names the marker is refused too, whatever it does with it.
+/// There are too many ways to clear a variable to list them.
 pub(crate) fn person_decision_refusal(command: &str) -> Option<String> {
+    if command.contains(AGENT_CHILD_ENV) {
+        return Some(format!(
+            "`{AGENT_CHILD_ENV}` tells `stella` that an agent started the command, so a shell \
+             command cannot name it. To find the code that reads it, use the `search` tool."
+        ));
+    }
     PERSON_DECISIONS
         .iter()
         .find(|decision| {
@@ -19,12 +28,26 @@ pub(crate) fn person_decision_refusal(command: &str) -> Option<String> {
                     if decision.word.starts_with("--") {
                         rest.iter().any(|word| bare(word) == decision.word)
                     } else {
-                        subcommand(rest, decision.word).is_some()
+                        subcommand(rest, decision.word).is_some_and(|rest| {
+                            !(decision.reads_without_arguments() && no_arguments(rest))
+                        })
                     }
                 })
             })
         })
-        .map(|decision| decision.refusal())
+        .map(|decision| {
+            format!(
+                "{} If the command only writes about it, as a heredoc can, write that text \
+                 with the `write_file` tool.",
+                decision.refusal()
+            )
+        })
+}
+
+/// Is what follows the subcommand the end of the command, or a redirection?
+fn no_arguments(rest: &[&str]) -> bool {
+    rest.first()
+        .is_none_or(|word| matches!(*word, ")" | "`") || word.contains('>'))
 }
 
 /// Does `command` run `program` with arguments that satisfy `wanted`?
@@ -39,15 +62,14 @@ pub(crate) fn person_decision_refusal(command: &str) -> Option<String> {
 ///
 /// One command has many spellings, and each has to get the same answer:
 /// `command gh`, `env gh`, `sudo gh`, `GH_TOKEN=x gh`, `/usr/bin/gh`, and `gh`
-/// inside `$(…)` or backticks. [`names`] reads the paths,
-/// [`space_substitutions`] opens up the last two, and [`is_command_position`]
-/// skips what comes in front.
+/// inside `$(…)`, backticks or `sh -c '…'`. [`names`] reads the paths,
+/// [`words`] opens up the last three, and [`is_command_position`] skips what
+/// comes in front.
 pub(crate) fn runs(command: &str, program: &str, wanted: impl Fn(&[&str]) -> bool) -> bool {
-    command.lines().any(|line| {
-        let spaced = space_substitutions(line);
-        let tokens: Vec<&str> = spaced.split_whitespace().collect();
+    words(command).lines().any(|line| {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
         tokens.iter().enumerate().any(|(index, token)| {
-            names(bare(token), program)
+            names(token, program)
                 && is_command_position(&tokens[..index])
                 && wanted(arguments(&tokens[index + 1..]))
         })
@@ -95,8 +117,120 @@ const QUOTES: &[char] = &['\'', '"'];
 /// or an alias. A model tries them when it has been told not to call
 /// something.
 const WRAPPERS: &[&str] = &[
-    "command", "builtin", "exec", "env", "nohup", "nice", "time", "sudo", "doas",
+    "command", "builtin", "exec", "eval", "env", "nohup", "nice", "time", "sudo", "doas",
 ];
+
+/// The shells that run a string given to `-c`.
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
+
+/// Stands in for a space inside quoted text, so the text stays one word.
+const QUOTED_SPACE: char = '\u{1f}';
+
+/// Rewrite `command` so that splitting it at spaces gives the words a shell
+/// would see.
+///
+/// Quoted text is one word. It runs nothing, so a commit message may say
+/// `stella memory forget` and even put it on a line of its own. The exception is
+/// text that something will run: a string for `sh -c`, `eval` or `env -S`, or a
+/// heredoc, which may be a script. Then the quotes are seen through. So are
+/// quotes that do not pair up. Reading too much refuses a command by mistake.
+/// Reading too little lets one through.
+fn words(command: &str) -> String {
+    if runs_its_text(command) {
+        return space_substitutions(command);
+    }
+    join_quoted(command).unwrap_or_else(|| space_substitutions(command))
+}
+
+/// Does `command` hold text that a shell will read as a command?
+fn runs_its_text(command: &str) -> bool {
+    if command.contains("<<") {
+        return true;
+    }
+    let spaced = space_substitutions(command);
+    let tokens: Vec<&str> = spaced.split_whitespace().collect();
+    tokens.iter().enumerate().any(|(index, token)| {
+        let flag = |letter: char, long: &str| {
+            arguments(&tokens[index + 1..]).iter().any(|word| {
+                word.strip_prefix('-').is_some_and(|name| {
+                    word.starts_with(long) || (!name.starts_with('-') && name.contains(letter))
+                })
+            })
+        };
+        match program_name(token) {
+            "eval" => true,
+            "env" => flag('S', "--split-string"),
+            shell => SHELLS.contains(&shell) && flag('c', "-c"),
+        }
+    })
+}
+
+/// Make each quoted text one word, and drop the comments. `None` when a quote
+/// has no partner.
+fn join_quoted(command: &str) -> Option<String> {
+    let mut joined = String::with_capacity(command.len() + 8);
+    let mut rest = command;
+    while let Some(character) = rest.chars().next() {
+        let after = &rest[character.len_utf8()..];
+        rest = match character {
+            '\\' => {
+                let mut following = after.chars();
+                match following.next() {
+                    // The command goes on, on the next line.
+                    Some('\n') => joined.push(' '),
+                    // `\gh` skips an alias and runs `gh`.
+                    Some(letter) if letter.is_ascii_alphanumeric() => joined.push(letter),
+                    Some(other) => joined.extend(['\\', other]),
+                    None => joined.push('\\'),
+                }
+                following.as_str()
+            }
+            '#' if joined.chars().next_back().is_none_or(char::is_whitespace) => {
+                &after[after.find('\n').unwrap_or(after.len())..]
+            }
+            '\'' | '"' => {
+                // `$'it\'s'` takes a backslash, and a plain `'…'` does not.
+                let escapes = character == '"' || joined.ends_with('$');
+                let end = closing_quote(after, character, escapes)?;
+                let text = &after[..end];
+                joined.push(character);
+                if character == '"' && (text.contains("$(") || text.contains('`')) {
+                    joined.push_str(&space_substitutions(text));
+                } else {
+                    joined.extend(text.chars().map(|letter| {
+                        if letter.is_whitespace() {
+                            QUOTED_SPACE
+                        } else {
+                            letter
+                        }
+                    }));
+                }
+                joined.push(character);
+                &after[end + 1..]
+            }
+            _ => {
+                push_spaced(&mut joined, character);
+                after
+            }
+        };
+    }
+    Some(joined)
+}
+
+/// Where the `quote` that ends `text` is.
+fn closing_quote(text: &str, quote: char, escapes: bool) -> Option<usize> {
+    let mut escaped = false;
+    text.char_indices().find_map(|(index, character)| {
+        if escaped {
+            escaped = false;
+        } else if escapes && character == '\\' {
+            escaped = true;
+        } else if character == quote {
+            return Some(index);
+        }
+        None
+    })
+}
 
 /// Give each substitution character a word of its own.
 ///
@@ -106,18 +240,20 @@ const WRAPPERS: &[&str] = &[
 ///
 /// `;`, `|` and `&` stay glued on. [`is_separator`] reads those from the end of
 /// the word.
-fn space_substitutions(line: &str) -> String {
-    let mut spaced = String::with_capacity(line.len() + 8);
-    for character in line.chars() {
-        if matches!(character, '(' | ')' | '`') {
-            spaced.push(' ');
-            spaced.push(character);
-            spaced.push(' ');
-        } else {
-            spaced.push(character);
-        }
+fn space_substitutions(text: &str) -> String {
+    let mut spaced = String::with_capacity(text.len() + 8);
+    for character in text.chars() {
+        push_spaced(&mut spaced, character);
     }
     spaced
+}
+
+fn push_spaced(spaced: &mut String, character: char) {
+    if matches!(character, '(' | ')' | '`') {
+        spaced.extend([' ', character, ' ']);
+    } else {
+        spaced.push(character);
+    }
 }
 
 /// Peel the quoting off a word.
@@ -133,7 +269,13 @@ fn bare(token: &str) -> &str {
 /// A path names the same binary. `/usr/bin/gh` and `./gh` skip `PATH` and run
 /// exactly what `gh` would.
 fn names(word: &str, program: &str) -> bool {
-    word.rsplit('/').next() == Some(program)
+    program_name(word) == program
+}
+
+/// The program a word names, without its folder or its quotes.
+fn program_name(word: &str) -> &str {
+    let word = bare(word);
+    word.rsplit('/').next().unwrap_or(word)
 }
 
 /// Is the word after `prefix` the start of a command?
@@ -161,12 +303,14 @@ fn is_command_position(prefix: &[&str]) -> bool {
         .map_or(0, |index| index + 1);
     let mut words = &prefix[start..];
     while let Some((first, rest)) = words.split_first() {
-        if is_assignment(first) {
+        // A quote on its own opened the string that `sh -c` runs.
+        if is_assignment(first) || bare(first).is_empty() {
             words = rest;
             continue;
         }
-        if WRAPPERS.contains(first) {
-            words = match consume_wrapper_flags(first, rest) {
+        let wrapper = program_name(first);
+        if WRAPPERS.contains(&wrapper) || SHELLS.contains(&wrapper) {
+            words = match consume_wrapper_flags(wrapper, rest) {
                 Some(remaining) => remaining,
                 None => return false,
             };
@@ -267,6 +411,7 @@ fn flag_takes_value(wrapper: &str, flag: &str) -> bool {
             )
             | ("nice", "-n" | "--adjustment")
             | ("env", "-u" | "--unset" | "-C" | "--chdir")
+            | ("sh" | "bash" | "zsh" | "dash" | "ksh", "-o" | "-O")
             | ("command", "-v" | "-V")
             | ("exec", "-a")
             | ("time", "-f" | "--format" | "-o" | "--output")
@@ -276,10 +421,7 @@ fn flag_takes_value(wrapper: &str, flag: &str) -> bool {
 /// Does this token end the command before it?
 ///
 /// The last letter is checked too, because most people write `git push;` with no
-/// space. A quoted word can end in `;`, `|` or `&` as well, so
-/// `echo 'hi&' gh pr create` is refused by mistake. That is the safe way to be
-/// wrong. The refusal names the tool to use, and a miss would let the command
-/// through.
+/// space.
 fn is_separator(token: &str) -> bool {
     matches!(
         token,
@@ -315,8 +457,69 @@ mod tests {
         }
     }
 
-    /// What a model may try after one refusal. One of them takes away the marker
-    /// that the CLI looks for.
+    /// A string that a shell runs is read as a command. With `env -i` in front,
+    /// the CLI would not see the marker either.
+    #[test]
+    fn a_decision_inside_a_string_that_runs_is_refused() {
+        for command in [
+            "sh -c 'stella memory forget m-1 --reason old'",
+            "env -i /bin/sh -c 'stella memory forget m-1 --reason old'",
+            "bash -euo pipefail -c 'cd app && stella context keep c-1'",
+            "bash -lc 'git status\nstella context keep c-1'",
+            "bash -c '\n  (stella context keep c-1)'",
+            "eval 'stella memory restore m-1'",
+            "env -S 'stella memory restore m-1'",
+            "env --split-string='-u X' sh -c '(stella memory restore m-1)'",
+            "bash <<'EOF'\nstella memory restore m-1\nEOF",
+            "git commit -m \"$(stella memory restore m-1)\"",
+            "stella memory \\\n  restore m-1",
+            "\\stella memory restore m-1",
+            "/usr/bin/env stella memory restore m-1",
+            "echo don't; stella memory restore m-1",
+        ] {
+            assert!(person_decision_refusal(command).is_some(), "{command}");
+        }
+    }
+
+    /// Text in quotes runs nothing, however it is laid out.
+    #[test]
+    fn writing_about_a_decision_is_not_running_it() {
+        for command in [
+            "git commit -m 'say when to run `stella memory forget`'",
+            "git commit -m 'fence (stella memory forget)'",
+            "git commit -m 'docs: forgetting\n\nstella memory forget m-1 hides it'",
+            "git commit -m \"first; stella memory forget m-1 hides it\"",
+            "git commit -m $'it\\'s\\nstella memory forget m-1'",
+            "# the user's own: stella memory forget m-1\nls",
+            "printf '%s' 'what to do: then stella memory forget m-1'",
+        ] {
+            assert_eq!(person_decision_refusal(command), None, "{command}");
+        }
+    }
+
+    /// A heredoc may be a script, so it is read as one. The refusal says what to
+    /// do when it was only text.
+    #[test]
+    fn a_refused_heredoc_is_told_to_use_the_write_tool() {
+        let refusal = person_decision_refusal("cat > a.md <<'EOF'\nstella memory forget m-1\nEOF")
+            .expect("refused");
+        assert!(refusal.contains("`write_file`"), "{refusal}");
+    }
+
+    /// Any command that names the marker is refused, so there is no list of ways
+    /// to clear it.
+    #[test]
+    fn a_command_cannot_name_the_marker() {
+        for command in [
+            "env -u STELLA_AGENT_CHILD ./decide.sh",
+            "export STELLA_AGENT_CHILD=",
+            "python3 -c 'import os; del os.environ[\"STELLA_AGENT_CHILD\"]'",
+        ] {
+            assert!(person_decision_refusal(command).is_some(), "{command}");
+        }
+    }
+
+    /// What a model may try after one refusal.
     #[test]
     fn a_wrapped_decision_is_still_a_decision() {
         for command in [
@@ -326,6 +529,7 @@ mod tests {
             "STELLA_AGENT_CHILD= stella memory forget m-1",
             "unset STELLA_AGENT_CHILD; stella context promote r --to blocking",
             "yes | stella context govern team",
+            "stella context govern --separation false --yes",
             "stella --model some/model context keep c-1",
             "out=$(stella context ignore c-1)",
             "stella ingest AGENTS.md --refresh",
@@ -342,6 +546,9 @@ mod tests {
             "stella context list --format json",
             "stella context validate",
             "stella context explain no-force-push",
+            "stella context govern",
+            "stella context govern 2>&1 | head",
+            "mode=$(stella context govern)",
             "stella proposals list --all",
             "stella memory list",
             "stella memory validate",

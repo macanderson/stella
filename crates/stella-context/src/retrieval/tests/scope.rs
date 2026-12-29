@@ -14,7 +14,7 @@ use crate::clock::FixedClock;
 use crate::embed::HashEmbedder;
 use crate::retrieval::{RecallResult, RecallScope, RecallTuning};
 use crate::store::ContextStore;
-use crate::writeback::{ContextDelta, EpisodeInput, MemoryInput};
+use crate::writeback::{ContextDelta, EpisodeInput, MemoryInput, TaxonomyDomain, TaxonomySnapshot};
 
 const BILLING: &str = "retry the card processor twice before failing the invoice";
 const AUTH: &str = "rotate the signing key every hour and keep the last two";
@@ -168,4 +168,27 @@ async fn a_node_with_no_body_never_becomes_a_frame() {
         let body = frame.content.as_deref().unwrap_or_default();
         assert!(!body.is_empty(), "`{}` has nothing to read", frame.title);
     }
+}
+
+/// The cut counts what a reader could miss. A file node has no text, so it was
+/// never going to be served.
+#[tokio::test]
+async fn the_cut_does_not_count_nodes_without_a_body() {
+    let (_dir, store) = store().await;
+    let auth = TaxonomyDomain {
+        name: "auth".into(),
+        description: None,
+        paths: names(&["src/auth", "src/login"]),
+    };
+    store
+        .upsert(ContextDelta {
+            taxonomy: Some(TaxonomySnapshot {
+                domains: vec![auth],
+            }),
+            ..ContextDelta::default()
+        })
+        .await
+        .unwrap();
+    let result = recall(&store, &scope(&["billing"]), &[]).await;
+    assert_eq!(result.out_of_scope_cut, 1, "the auth memory and no more");
 }
