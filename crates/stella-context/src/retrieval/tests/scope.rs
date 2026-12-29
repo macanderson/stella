@@ -1,8 +1,8 @@
 //! What a domain scope leaves out of a recall, over a real store.
 //!
-//! The evidence gate is off here (`require_evidence: false`), so the partition
-//! is the only thing that can keep a node out. [`super::evidence`] covers what
-//! a scope may let in.
+//! The evidence gate is off here (`require_evidence: false`). So the partition
+//! is all that can keep a node out. [`super::evidence`] tests what a scope may
+//! let in.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -94,8 +94,7 @@ fn bodies(result: &RecallResult) -> HashSet<&str> {
         .collect()
 }
 
-/// The witness. A query about billing leaves the auth memory out. Before, the
-/// filter ran against the whole vocabulary, so it never left anything out.
+/// The witness. A query about billing leaves the auth memory out.
 #[tokio::test]
 async fn a_query_that_selects_a_domain_leaves_the_others_out() {
     let (_dir, store) = store().await;
@@ -104,7 +103,7 @@ async fn a_query_that_selects_a_domain_leaves_the_others_out() {
         bodies(&result),
         HashSet::from([BILLING, UNTAGGED, RETIRED]),
         "the selected domain, the untagged memory, and the one whose only \
-         domain the taxonomy no longer has"
+         domain the taxonomy has dropped"
     );
     assert_eq!(result.out_of_scope_cut, 1, "and the cut is reported");
 }
@@ -120,8 +119,8 @@ async fn an_unnarrowed_query_leaves_nothing_out() {
     }
 }
 
-/// Naming a file outweighs the partition. The goal selected billing and also
-/// named an auth file, so the memory about that file stays a candidate.
+/// Naming a file beats the partition. The goal picked billing. It also named an
+/// auth file. The memory about that file stays in.
 #[tokio::test]
 async fn a_memory_about_a_named_file_is_exempt_from_the_partition() {
     let (_dir, store) = store().await;
@@ -130,9 +129,8 @@ async fn a_memory_about_a_named_file_is_exempt_from_the_partition() {
     assert_eq!(result.out_of_scope_cut, 0);
 }
 
-/// A goal names a file by its workspace path. The store keeps the file under a
-/// `file://` uri, and the lookup compared the two as they stood, so a named
-/// file resolved to nothing in every real session.
+/// A goal names a file by its path. The store keeps the file under a `file://`
+/// uri. The two have to match, or the file the goal named is not found.
 #[tokio::test]
 async fn a_workspace_path_resolves_to_its_file_node() {
     let (_dir, store) = store().await;
@@ -144,8 +142,8 @@ async fn a_workspace_path_resolves_to_its_file_node() {
     assert_eq!(by_path, by_uri);
 }
 
-/// A file node has no text. Once a named file resolves, it must not take a
-/// frame slot of its own: the slot belongs to what is known about the file.
+/// A file node has no text. It must not take a frame slot of its own. The slot
+/// is for what is known about the file.
 #[tokio::test]
 async fn a_node_with_no_body_never_becomes_a_frame() {
     let (_dir, store) = store().await;

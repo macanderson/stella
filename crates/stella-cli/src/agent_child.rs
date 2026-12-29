@@ -12,8 +12,7 @@ use crate::context_cmd::ContextCmd;
 use crate::memory_cmd::MemoryCmd;
 use crate::proposals_cmd::ProposalsCmd;
 
-/// Refuse `command` when a model started this process and the command records a
-/// person's decision.
+/// Refuse `command` if it records what a person decided and a model started it.
 pub(crate) fn refuse_person_decision(command: Option<&Command>) -> Result<(), String> {
     let started_by_a_model = std::env::var_os(AGENT_CHILD_ENV).is_some_and(|set| !set.is_empty());
     match command.and_then(person_decision) {
@@ -24,8 +23,8 @@ pub(crate) fn refuse_person_decision(command: Option<&Command>) -> Result<(), St
 
 /// The decision this command records, if it records one.
 ///
-/// Each group is matched without a wildcard, so a new subcommand does not
-/// compile until somebody has said which kind it is.
+/// No group has a catch-all arm. A new subcommand will not build until somebody
+/// says which kind it is.
 fn person_decision(command: &Command) -> Option<PersonDecision> {
     let (group, word) = match command {
         Command::Context { cmd } => (
@@ -84,7 +83,7 @@ mod tests {
 
     use super::*;
 
-    /// Arguments that satisfy each row's required ones.
+    /// The words each command needs before it will parse.
     fn arguments(decision: &PersonDecision) -> &'static [&'static str] {
         match (decision.group, decision.word) {
             ("context", "edit") => &["id", "--statement", "text"],

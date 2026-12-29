@@ -118,10 +118,10 @@ impl ContextStore {
     /// silently handing that turn four frames instead of five. Suppression the
     /// plane cannot mark on its own rows arrives through
     /// [`Self::recall_scoped_excluding`].
-    /// Domain overlap never **admits** here: admission needs to know that
-    /// `domains` is a narrowing of the workspace's vocabulary, and this entry
-    /// point is not told the vocabulary ([`RecallScope`]). A caller that knows
-    /// both goes through [`Self::recall_scoped_excluding`].
+    /// Domain overlap never **admits** here. It may only do so when `domains` is
+    /// part of the whole vocabulary, and this call is not told what that is
+    /// ([`RecallScope`]). A caller that knows both should use
+    /// [`Self::recall_scoped_excluding`].
     pub async fn recall_scoped(
         &self,
         q: &ContextQuery,
@@ -566,10 +566,9 @@ fn recall_blocking(
         // ≥`max_frames` live nodes the budget filled every slot regardless of
         // score, and a small workspace surfaced the same frames on every
         // prompt. Domain overlap admits only when the query narrowed a known
-        // vocabulary (see [`evidence`]'s module doc). The gate
-        // runs before the shortlist cut so an inadmissible head cannot displace
-        // admissible candidates ranked below it, and its refusals are counted,
-        // never silent (`L-C5`).
+        // vocabulary (see [`evidence`]'s module doc). The gate runs before the
+        // shortlist cut, so a node it refuses cannot push out one it would let
+        // in. Each refusal is counted (`L-C5`).
         if q.tuning.require_evidence {
             let pass = term_pass(conn, &excluded, q)?;
             let semantic_hits: Vec<i64> = match q.similarity_floor {

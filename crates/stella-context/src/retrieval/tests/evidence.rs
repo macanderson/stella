@@ -337,9 +337,10 @@ async fn a_full_vocabulary_domain_scope_is_not_evidence() {
 /// [`a_full_vocabulary_domain_scope_is_not_evidence`] — only the query scope
 /// differs, from the whole vocabulary to one domain of it. Notes 0 and 3 carry
 /// `retrieval` and are admitted; the `tui` and `bench` notes belong to other
-/// domains and are left out before the gate, despite being just as tagged, just
-/// as recent, and just as irrelevant to the prompt. Nothing here has term overlap beyond glue, so domain overlap is the
-/// only channel that could have admitted them.
+/// domains and are left out before the gate. They are just as tagged, just as
+/// recent, and just as far from the prompt. Nothing here has term overlap
+/// beyond glue, so domain overlap is the only channel that could have admitted
+/// them.
 #[tokio::test]
 async fn a_narrowed_domain_scope_is_evidence() {
     let (_dir, store) = domain_tagged_store().await;
@@ -365,10 +366,8 @@ async fn a_narrowed_domain_scope_is_evidence() {
     assert_eq!(result.no_evidence_cut, 0, "nothing else needed refusing");
 }
 
-/// The convenience entry point is not told the vocabulary, so nothing shows that
-/// its domains are a narrowing and it cannot admit on domain overlap however the
-/// corpus is tagged. A caller that does not know the vocabulary gets the
-/// conservative behavior by construction rather than by remembering to ask.
+/// The short entry point is not told the vocabulary. It cannot know that its
+/// domains are only part of it, so it never admits on domain overlap.
 #[tokio::test]
 async fn recall_scoped_alone_never_admits_on_domain() {
     let (_dir, store) = domain_tagged_store().await;

@@ -20,10 +20,9 @@ use super::UpsertReceipt;
 /// Minted from memories (the files a lesson is about) and from episodes (the
 /// files a turn touched).
 ///
-/// One string, exported, because three planes have to agree on it — the write
-/// side in [`ContextStore::upsert`], the staleness scan that ends its world
-/// validity, and any future recall that traverses it. A literal repeated in
-/// three crates is a rename away from anchors that silently stop matching.
+/// One string, shared by all who use it. [`ContextStore::upsert`] writes it,
+/// the staleness scan ends it, and recall walks it. Three copies could drift
+/// apart, and then anchors would stop matching without a sound.
 pub const ANCHOR_REL: &str = "observed_in";
 
 /// One file a memory is about, and the earliest time that is known to hold.
@@ -67,15 +66,15 @@ impl From<String> for MemoryAnchor {
 
 /// What the end of an anchor's world validity rests on.
 ///
-/// Stored beside the date, because the three are different claims and a reader
-/// of `valid_to` alone could not tell them apart.
+/// Stored beside the date. The three are not the same claim, and `valid_to`
+/// alone could not tell them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidityEnd {
     /// A record gives the time the file went away, such as the commit that
     /// deleted it.
     Recorded,
-    /// The file was gone by this time and may have gone earlier. The directory
-    /// it sat in was last changed then.
+    /// The file was gone by this time and may have gone sooner. The folder it
+    /// sat in was last changed then.
     NoLaterThan,
     /// Nothing dates the change. This is the clock of the scan that noticed.
     Observed,
@@ -103,37 +102,34 @@ impl ValidityEnd {
     }
 }
 
-/// An open record→file anchor, as the staleness scan sees it. The source is a
-/// memory or an episode; the scan treats both the same, because the question
-/// it asks — is this file still here — does not depend on which.
+/// An open anchor, as the staleness scan sees it. Its source is a memory or an
+/// episode. The scan asks both the same thing: is this file still here?
 #[derive(Debug, Clone)]
 pub struct AnchorView {
     /// Edge rowid — pass to [`ContextStore::end_anchor_validity`].
     pub edge_id: i64,
     /// The anchored node's full uri, e.g. `file://stella-cli/src/agent.rs`.
     pub uri: String,
-    /// The uri with its `file://` scheme stripped: the workspace-relative path
-    /// to test for existence. Anchors are written relative (matching
-    /// [`TaxonomySnapshot`](super::TaxonomySnapshot)), so this joins onto the
-    /// workspace root directly.
+    /// The path to look for: the uri with `file://` taken off. It is relative to
+    /// the workspace root, as a path in a
+    /// [`TaxonomySnapshot`](super::TaxonomySnapshot) is.
     pub path: String,
-    /// The anchoring record's text — a memory's content or an episode's
-    /// summary — so a report can name what goes stale.
+    /// The text of the memory, or the summary of the episode. A report uses it
+    /// to say what goes stale.
     pub source: String,
-    /// The earliest time an end date may name (RFC-3339): the anchor's
-    /// `valid_from`, or its `recorded_at` when it has none. A deletion dated
-    /// before this is some earlier file at the same path.
+    /// The first time an end date may name (RFC-3339). It is the anchor's
+    /// `valid_from`, or its `recorded_at` when it has none. A file deleted
+    /// before this was some other file at the same path.
     pub held_since: String,
 }
 
 impl ContextStore {
-    /// Every record→file anchor still believed and still holding in the world.
+    /// Every anchor that is still believed and still holds in the world.
     ///
-    /// This is a *reader*, not a scan. The store knows which
-    /// anchors are open; it does not know which files exist, and it must not
-    /// learn — a workspace walk in here would put filesystem policy behind the
-    /// database's back and make the store untestable without a real tree. The
-    /// caller pairs this with [`ContextStore::end_anchor_validity`].
+    /// The store knows which anchors are open. It does not know which files
+    /// exist, and it must not look: it would then need a real tree to be
+    /// tested. The caller looks, and ends an anchor with
+    /// [`ContextStore::end_anchor_validity`].
     pub fn open_anchors(&self) -> Result<Vec<AnchorView>, ContextError> {
         let conn = self.conn();
         Ok(open_anchors(&conn, ANCHOR_REL)?
@@ -148,13 +144,13 @@ impl ContextStore {
             .collect())
     }
 
-    /// Record that an anchor stopped holding in the world at `valid_to`, and
-    /// what that date rests on.
+    /// Record that an anchor stopped holding at `valid_to`, and what that date
+    /// rests on.
     ///
-    /// Ends world validity only: the memory is not retracted and `as_of`
-    /// queries still report the anchor as believed, because it was never wrong
-    /// — the file simply went away. Returns `false` if the anchor had already
-    /// been ended, so a second scan cannot move the date the file disappeared.
+    /// This ends world time only. The memory was not wrong. Its file went away,
+    /// so an `as_of` query still reports the anchor as believed. Returns
+    /// `false` if the anchor had an end already, so a second scan cannot move
+    /// the date.
     ///
     /// A `valid_to` before the anchor's own start is moved up to it. See
     /// `store::edge::end_world_validity` for that rule, and for why this is not
@@ -170,14 +166,12 @@ impl ContextStore {
     }
 }
 
-/// Mint an [`ANCHOR_REL`] edge from `src` to every file in `anchors`, upserting
-/// the file node each one needs. Each anchor is a path and the world time it is
-/// known to have held since.
+/// Write an [`ANCHOR_REL`] edge from `src` to each file in `anchors`, and the
+/// file node it needs. Each anchor is a path and the world time it is known to
+/// have held since.
 ///
-/// One helper for both record kinds rather than a copy in each loop. A memory
-/// and an episode make the *same* claim about a file, and the duplicate check
-/// below is easy to get wrong. Two copies would diverge invisibly until a scan
-/// reported one kind of anchor and not the other.
+/// Memories and episodes share this. Both make the same claim about a file, and
+/// the check for a repeat is easy to get wrong.
 ///
 /// The file node takes no domain tags from the record. A turn that touched
 /// three domains says nothing about which one owns each file, and a tag now
@@ -194,11 +188,9 @@ pub(super) fn anchor_to_files<'a>(
         let file = NodeInput::new(NodeKind::File, path).with_uri(format!("file://{path}"));
         let dst = upsert_node(tx, &file, now)?;
         receipt.nodes_upserted += 1;
-        // Open on BOTH axes, not merely un-superseded: an anchor whose file
-        // was deleted has `valid_to` set and `superseded_at` null, and
-        // re-asserting it after the file comes back must open a new interval
-        // rather than be swallowed as a duplicate. `live_triple_exists` checks
-        // belief only, which is right for `apply_fact` and wrong here.
+        // Skip only an anchor that is open in both kinds of time. When a file
+        // goes away, its anchor gets a `valid_to` and is still believed. If the
+        // file comes back, it needs a new anchor.
         if !open_anchor_exists(tx, src, ANCHOR_REL, dst)? {
             insert_edge(
                 tx,
@@ -207,10 +199,9 @@ pub(super) fn anchor_to_files<'a>(
                 dst,
                 1.0,
                 &serde_json::json!({}),
-                // A start in the future would hide the anchor from live recall
-                // until the clock caught up, and a file's modification time can
-                // be one. Both strings are fixed-width UTC, so they compare as
-                // text.
+                // A file's time can be in the future. That start would hide the
+                // anchor from recall until the clock caught up. Both strings
+                // are UTC and one width, so they compare as text.
                 held_since.map(|at| if at > now { now } else { at }),
                 None,
                 now,
@@ -224,11 +215,10 @@ pub(super) fn anchor_to_files<'a>(
 
 /// Does an anchor exist that is open on **both** time axes?
 ///
-/// The belief-only test ([`super::live_triple_exists`]) is the right idempotence
-/// check for [`super::apply_fact`], where ending world validity is not a thing
-/// that happens. It is the wrong one for anchors: the staleness scan sets
-/// `valid_to` and leaves `superseded_at` null, so a deleted-then-restored file
-/// would look "live" forever and never regain an anchor.
+/// [`super::live_triple_exists`] asks about belief alone. That is right for
+/// [`super::apply_fact`], which never ends world time. It is wrong here. The
+/// scan sets `valid_to` and leaves `superseded_at` null. A file that went away
+/// and came back would look live, and it would never get a new anchor.
 fn open_anchor_exists(
     conn: &rusqlite::Connection,
     src: i64,

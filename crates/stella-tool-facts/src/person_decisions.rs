@@ -1,22 +1,17 @@
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 Oxagen, Inc. Commercial licensing: licensing@oxagen.sh
-
 //! The `stella` commands that record a person's decision.
 //!
 //! Each one writes an answer that a person is meant to give: keep this record,
 //! let that one block tool calls, forget this memory. The ledgers name whoever
-//! ran the command. When an agent ran it from its shell, they named the person
-//! whose account the agent was using, and nobody had decided anything.
+//! ran the command. If an agent ran it, they would name a person who had not
+//! decided a thing.
 //!
-//! Two places refuse, and both read this table. The `bash` tool refuses a
-//! command that runs one of these before it starts. The CLI refuses when it
-//! finds [`AGENT_CHILD_ENV`], which reaches the spellings no text scan can
-//! read, such as a script that calls `stella`.
+//! Two places refuse, and both read this table. The `bash` tool refuses before
+//! the command starts. The CLI refuses when it finds [`AGENT_CHILD_ENV`]. That
+//! also stops a script that calls `stella`, which no text scan can see.
 //!
-//! This is a fence and not a sandbox. An agent runs as the same operating
-//! system user as the person. It can write the same files, and a script can
-//! unset the variable. What the fence stops is a decision made by running the
-//! command that makes it.
+//! This is a fence and not a sandbox. An agent runs as the same user as the
+//! person. It can write the same files, and a script can unset the variable.
+//! The fence stops an agent from deciding by running the command.
 
 /// Set in the environment of every command a model starts.
 ///

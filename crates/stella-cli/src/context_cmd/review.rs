@@ -379,13 +379,11 @@ pub fn run_keep(
         .unwrap_or(SharingScope::Repository);
     let path = publication_path(root, scope, &record.lineage_id)
         .ok_or_else(|| "cannot determine where to publish this record".to_string())?;
-    // A lineage that is already published forks two ways on content (#2708):
-    // the same claim again is a refusal (there is nothing to change, and a
-    // published record is somebody's reviewed work), while a *different* claim
-    // is a supersession — the new revision replaces the file, carries a
-    // `supersedes_record_id` link to the revision it retires, and the old
-    // revision survives where every prior revision on this substrate does, in
-    // the repository history. Records are never edited; they are succeeded.
+    // The lineage may be published already. If the claim is the same, refuse:
+    // there is nothing to change, and somebody reviewed that record. If the
+    // claim is new, it takes the old one's place. The new record links to the
+    // old one with `supersedes_record_id`, and the old file stays in the Git
+    // history.
     let mut superseded: Option<String> = None;
     if path.exists() {
         match published_record_at(&path) {

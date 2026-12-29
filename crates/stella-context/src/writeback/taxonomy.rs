@@ -1,22 +1,19 @@
 //! The workspace taxonomy: which domain owns which path.
 //!
-//! A taxonomy is written whole. Each `stella init` states every domain and
-//! every path, so what the new one leaves out has stopped being true. Applying a
-//! [`TaxonomySnapshot`] therefore does three things to the store, in the same
-//! transaction as the rest of the delta:
+//! Each `stella init` states every domain and every path. What the new list
+//! leaves out has stopped being true. So a [`TaxonomySnapshot`] changes the
+//! store in these ways, all at once with the rest of the delta:
 //!
 //! 1. Each path's owner is a **single-valued** fact, `path —owned_by→ domain`.
-//!    A path that moved gets a correction: the old belief is closed and the new
-//!    edge links to it with `SUPERSEDES`.
-//! 2. An ownership belief the snapshot does not restate is closed. That covers
-//!    a path that was dropped, a domain that was dropped, and every edge of the
-//!    older `covers_path` relation.
-//! 3. The domain tags on a taxonomy path become exactly the domains that list
-//!    it. Recall leaves a node out by its tags, so a tag from an old taxonomy
-//!    would leave out the wrong ones.
+//!    When a path moves, the old belief is closed. The new edge links to it
+//!    with `SUPERSEDES`.
+//! 2. An owner the snapshot does not state is closed. The path may be gone, or
+//!    the domain may be. Each edge of the older `covers_path` kind goes too.
+//! 3. A path's tags become just the domains that list it. Recall leaves a node
+//!    out by its tags, so an old tag would leave out the wrong ones.
 //!
-//! Nothing is deleted from the fact history (`L-C3`): `facts_as_of` still
-//! answers who owned a path last month.
+//! No fact is deleted (`L-C3`). `facts_as_of` can still say who owned a path
+//! last month.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -33,9 +30,9 @@ use super::{FactAssertion, UpsertReceipt, apply_fact};
 /// `edge.rel` for path ownership: *this path belongs to that domain*.
 pub const OWNED_BY_REL: &str = "owned_by";
 
-/// The relation earlier releases wrote, from a domain to each of its paths. It
-/// was many-valued and nothing closed it, so a moved path kept every owner it
-/// ever had. A snapshot closes what is left of it.
+/// The edge older releases wrote, from a domain to each of its paths. Nothing
+/// closed it, so a path that moved kept each owner it ever had. A snapshot
+/// closes what is left.
 const COVERS_PATH_REL: &str = "covers_path";
 
 /// One domain of a taxonomy.
@@ -51,12 +48,11 @@ pub struct TaxonomyDomain {
 
 /// Every domain a workspace has, in the taxonomy's own order.
 ///
-/// The order decides ownership when two domains list one path: the first one
-/// owns it. Both still tag it, because a query about either domain is about
-/// that path.
+/// Two domains may list one path. The first one owns it. Both still tag it,
+/// since a query about either one is about that path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaxonomySnapshot {
-    /// The domains. Together they are the whole taxonomy.
+    /// All of the domains.
     pub domains: Vec<TaxonomyDomain>,
 }
 
@@ -98,7 +94,7 @@ fn path_node(path: &str) -> NodeInput {
     NodeInput::new(NodeKind::File, path).with_uri(format!("file://{path}"))
 }
 
-/// Write `snapshot` as the workspace's whole taxonomy. See the module doc.
+/// Write `snapshot` in place of the last one. See the module doc.
 pub(super) fn apply(
     tx: &Transaction<'_>,
     snapshot: &TaxonomySnapshot,

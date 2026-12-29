@@ -67,8 +67,8 @@ fn a_committed_deletion_is_dated_by_its_commit() {
     );
 }
 
-/// The workspace can be a folder inside a repository, and a path can hold a
-/// character Git would otherwise quote or read as a pattern.
+/// The workspace can be a folder in a larger repository. A path can hold a
+/// character that Git would quote or read as a pattern.
 #[test]
 fn a_workspace_below_the_repository_root_is_dated_too() {
     let dir = tempfile::tempdir().unwrap();

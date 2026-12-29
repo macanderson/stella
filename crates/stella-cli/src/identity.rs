@@ -99,9 +99,9 @@ pub(crate) fn approver(stated: Option<&str>) -> Identity {
 /// Is `author` the same person as `approver`, as far as this machine can tell?
 ///
 /// The two ledgers name one person two ways. Keeping a record writes the
-/// account and approving it writes the Git email, so comparing the strings let
-/// anyone approve their own record. Every name this account answers to counts
-/// as one person.
+/// account. Approving it writes the Git email. If only the strings were
+/// compared, anyone could approve their own record. So every name this account
+/// goes by counts as one person.
 pub(crate) fn is_same_person(author: &str, approver: &str) -> bool {
     if author == approver {
         return true;

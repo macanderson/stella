@@ -1,13 +1,10 @@
-// SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 Oxagen, Inc. Commercial licensing: licensing@oxagen.sh
-
 //! Which program a shell command runs, and which subcommand of it.
 //!
-//! Two fences ask this before `bash` starts anything: the `gh` subcommands a
-//! forge tool took over ([`crate::forge::redirect`]), and the `stella` commands
-//! that record a person's decision ([`crate::person_decisions`]). It reads the
-//! text, so it shares the limit both of them state: `eval`, an alias, or a
-//! script that makes the call inside is not seen.
+//! Two fences ask this before `bash` starts. One guards the `gh` commands that
+//! a forge tool took over ([`crate::forge::redirect`]). One guards the `stella`
+//! commands that record what a person decided ([`crate::person_decisions`]).
+//! Both read the text and no more. A call made by `eval`, an alias or a script
+//! is not seen.
 
 use stella_tool_facts::person_decisions::PERSON_DECISIONS;
 
@@ -32,25 +29,19 @@ pub(crate) fn person_decision_refusal(command: &str) -> Option<String> {
 
 /// Does `command` run `program` with arguments that satisfy `wanted`?
 ///
-/// A newline is a command separator, so each line is scanned on its own.
-/// Reading the whole text at once let the last word of one line stand as the
-/// word before `gh` on the next, and a two-line script is what a model writes
-/// when it pushes a branch and then opens the pull request for it.
+/// A new line starts a new command, so each line is read on its own. The last
+/// word of one line is not in front of `gh` on the next.
 ///
-/// It matches whole words rather than a substring. A path, a branch name or a
-/// commit message that holds the words does not trip it. The program has to be
-/// the command word: the start of the line, or straight after a separator.
-/// `echo gh pr create` names the command and does not run it, and an agent
-/// telling the driver what it plans must not be refused for saying the name
-/// out loud.
+/// It matches whole words. A path, a branch name or a commit message that holds
+/// the words does not trip it. The program has to be the word that runs: first
+/// on the line, or right after a separator. `echo gh pr create` says the name
+/// and does not run it. An agent may say what it plans to do.
 ///
-/// Asking that of the literal token `gh` is what the first version did, and
-/// six spellings ran straight past it: `command gh`, `env gh`, `sudo gh`,
-/// `GH_TOKEN=x gh`, `/usr/bin/gh`, and `gh` opened inside `$(…)` or
-/// backticks. Each one is the same command, so each one has to reach the same
-/// answer. [`names`] settles the path spellings, [`space_substitutions`] the
-/// substitutions, and [`is_command_position`] the wrappers and the
-/// assignments.
+/// One command has many spellings, and each has to get the same answer:
+/// `command gh`, `env gh`, `sudo gh`, `GH_TOKEN=x gh`, `/usr/bin/gh`, and `gh`
+/// inside `$(…)` or backticks. [`names`] reads the paths,
+/// [`space_substitutions`] opens up the last two, and [`is_command_position`]
+/// skips what comes in front.
 pub(crate) fn runs(command: &str, program: &str, wanted: impl Fn(&[&str]) -> bool) -> bool {
     command.lines().any(|line| {
         let spaced = space_substitutions(line);
@@ -76,8 +67,8 @@ fn arguments<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
 /// Is `name` the subcommand these arguments give? Returns the words after it.
 ///
 /// Flags may come first, with or without a value (`gh --repo o/r pr merge`).
-/// This cannot know which flags take one, so the word after a flag may be
-/// either its value or the subcommand, and `name` matches it there too.
+/// This cannot know which flags take one. The word after a flag may be its value
+/// or the subcommand, so `name` can match it there too.
 pub(crate) fn subcommand<'a>(arguments: &'a [&'a str], name: &str) -> Option<&'a [&'a str]> {
     let mut may_be_a_value = false;
     for (index, token) in arguments.iter().enumerate() {
@@ -100,9 +91,8 @@ const QUOTES: &[char] = &['\'', '"'];
 
 /// The words that can precede a command without changing which one runs.
 ///
-/// Each takes a command as its argument and runs it. `command` and `builtin`
-/// are the two a shell offers for reaching past a function or an alias, which
-/// is the form a model reaches for when it has been told not to call
+/// Each one takes a command and runs it. `command` and `builtin` skip a function
+/// or an alias. A model tries them when it has been told not to call
 /// something.
 const WRAPPERS: &[&str] = &[
     "command", "builtin", "exec", "env", "nohup", "nice", "time", "sudo", "doas",
@@ -110,15 +100,12 @@ const WRAPPERS: &[&str] = &[
 
 /// Give each substitution character a word of its own.
 ///
-/// `split_whitespace` hands back `url=$(gh` as a single word, so nothing that
-/// reads words could see the `gh` inside it. Spacing `(`, `)` and the backtick
-/// out turns the opener into a token, and [`is_command_position`] already
-/// treats an opener as the start of a command — which it is, since nothing can
-/// precede the first word of a substitution.
+/// `split_whitespace` hands back `url=$(gh` as one word, which hides the `gh`
+/// inside it. A space around `(`, `)` and the backtick makes each a word. Then
+/// [`is_command_position`] sees that a command starts there.
 ///
-/// The other separators are left glued on. `;`, `|` and `&` are settled by
-/// [`is_separator`]'s trailing-character arm, which has to exist for the
-/// spaced spellings anyway.
+/// `;`, `|` and `&` stay glued on. [`is_separator`] reads those from the end of
+/// the word.
 fn space_substitutions(line: &str) -> String {
     let mut spaced = String::with_capacity(line.len() + 8);
     for character in line.chars() {
@@ -135,9 +122,8 @@ fn space_substitutions(line: &str) -> String {
 
 /// Peel the quoting off a word.
 ///
-/// Quoting changes how a shell reads a word and not what the word says, so
-/// `"gh" "pr" "create"` is the same command. It grants nothing on its own: a
-/// quoted `gh` is the command word only where a bare one would be.
+/// Quotes do not change what the word says, so `"gh" "pr" "create"` is the same
+/// command. A quoted `gh` runs only where a bare one would.
 fn bare(token: &str) -> &str {
     token.trim_matches(QUOTES)
 }
@@ -152,26 +138,22 @@ fn names(word: &str, program: &str) -> bool {
 
 /// Is the word after `prefix` the start of a command?
 ///
-/// Parsing starts after the last separator and reads the way a shell does:
-/// assignments, then a wrapper from [`WRAPPERS`] and the flags that belong to
-/// it, repeated. Anything else means the word is an argument of some earlier
-/// command, so `echo command gh pr create` stays open — the same answer
-/// `echo gh pr create` gets.
+/// This starts after the last separator and reads as a shell does. First come
+/// assignments. Then comes a wrapper from [`WRAPPERS`] with its flags, and there
+/// may be more than one. If anything else is there, the word belongs to an
+/// earlier command. So `echo command gh pr create` stays open, as
+/// `echo gh pr create` does.
 ///
-/// A flag counts only when a wrapper owns it. `env -i gh` is one command. A
-/// bare `--fill gh` is an argument of whatever ran `--fill`, and with no
-/// wrapper in front of that flag the position is not a command start.
+/// A flag counts only when a wrapper owns it. `env -i gh` is one command. A bare
+/// `--fill gh` belongs to whatever ran `--fill`.
 ///
-/// A flag that takes a value consumes it. `sudo -u user gh` runs `gh`; the
-/// value `user` is not a command, and stopping on it would let the real
-/// command through. A single-dash cluster is read letter by letter, so
-/// `sudo -Eu root` is `-E` and then `-u root`. The same letter does not mean
-/// the same thing on every wrapper — `nice -n` takes the adjustment and
-/// `sudo -n` does not — so the value is claimed only for the pairs
-/// [`flag_takes_value`] names. When the value would have to be the word under
-/// test itself (`command -v gh` prints a path and does not run `gh`), this
-/// returns false. `env -S` is not such a pair: GNU env splits that string
-/// into the command and runs it, so `env -S 'gh pr create'` is refused.
+/// Some flags take a value. `sudo -u user gh` runs `gh`, and `user` is just a
+/// value. Short flags can be joined, so `sudo -Eu root` is `-E` and then
+/// `-u root`. One letter can mean two things: `nice -n` takes a value and
+/// `sudo -n` does not. [`flag_takes_value`] lists the pairs that do. If the word
+/// under test would be the value, this returns false: `command -v gh` prints a
+/// path and does not run `gh`. `env -S` is not on the list. It runs the string
+/// it is given, so `env -S 'gh pr create'` is refused.
 fn is_command_position(prefix: &[&str]) -> bool {
     let start = prefix
         .iter()
@@ -197,8 +179,8 @@ fn is_command_position(prefix: &[&str]) -> bool {
 
 /// Drop the flags of `wrapper` from the front of `words`.
 ///
-/// `None` means a flag still needs a value and the next word is the one
-/// under test, so that word is the value and not the command.
+/// `None` means the last flag still needs a value. The word under test is that
+/// value, so it does not run.
 fn consume_wrapper_flags<'a>(wrapper: &str, mut words: &'a [&'a str]) -> Option<&'a [&'a str]> {
     while let Some((token, rest)) = words.split_first() {
         if *token == "--" {
@@ -221,9 +203,9 @@ fn consume_wrapper_flags<'a>(wrapper: &str, mut words: &'a [&'a str]) -> Option<
 
 /// Does `token` take its value from the next word?
 ///
-/// `--user=root` and `-n10` already carry the value. A single-dash cluster
-/// is walked letter by letter: a value-taking letter that is last takes the
-/// next word (`-Eu root`), and one with characters after it takes those
+/// `--user=root` and `-n10` hold their own value. Joined short flags are read
+/// one letter at a time. A letter that takes a value and comes last takes the
+/// next word (`-Eu root`). If more text follows it, that text is the value
 /// (`-uuser`, `-n10`).
 fn takes_separate_value(wrapper: &str, token: &str) -> bool {
     if token.contains('=') || !token.starts_with('-') {
@@ -242,7 +224,7 @@ fn takes_separate_value(wrapper: &str, token: &str) -> bool {
     takes_next
 }
 
-/// Whether one letter of a single-dash cluster consumes a value.
+/// Does this short flag take a value?
 fn letter_takes_value(wrapper: &str, letter: char) -> bool {
     if !letter.is_ascii() {
         return false;
@@ -254,13 +236,11 @@ fn letter_takes_value(wrapper: &str, letter: char) -> bool {
     flag_takes_value(wrapper, flag)
 }
 
-/// Does this wrapper's flag consume the next word?
+/// Does this wrapper's flag take the next word?
 ///
-/// Only the pairs that do are listed. A flag absent here is a switch:
-/// `sudo -n echo` runs `echo`, and treating `-n` as owning `echo` would
-/// call whatever follows the command. `env -S` and `--split-string` are
-/// absent because the string is the command GNU env runs, not a value to
-/// skip.
+/// Only the pairs that do are listed. Any other flag stands alone, so
+/// `sudo -n echo` runs `echo`. `env -S` and `--split-string` are left out
+/// because the string they take is the command that runs.
 fn flag_takes_value(wrapper: &str, flag: &str) -> bool {
     matches!(
         (wrapper, flag),
@@ -295,13 +275,11 @@ fn flag_takes_value(wrapper: &str, flag: &str) -> bool {
 
 /// Does this token end the command before it?
 ///
-/// The trailing-character arm is what catches a separator written without a
-/// space, which is the common spelling: `git push;` and `git push &&`. It
-/// accepts a false positive in return — a word that genuinely ends in `;`,
-/// `|` or `&` reads as a separator, so `echo hi; gh pr create` and the
-/// unlikely `echo 'hi&' gh pr create` reach the same answer. Both directions
-/// were considered and this one is the safe one: the cost is a refusal with a
-/// tool named in it, and the other cost is a redirect walked around.
+/// The last letter is checked too, because most people write `git push;` with no
+/// space. A quoted word can end in `;`, `|` or `&` as well, so
+/// `echo 'hi&' gh pr create` is refused by mistake. That is the safe way to be
+/// wrong. The refusal names the tool to use, and a miss would let the command
+/// through.
 fn is_separator(token: &str) -> bool {
     matches!(
         token,
@@ -337,8 +315,8 @@ mod tests {
         }
     }
 
-    /// The wrappers a model reaches for after one refusal, and the one that
-    /// removes the marker the CLI would have caught it by.
+    /// What a model may try after one refusal. One of them takes away the marker
+    /// that the CLI looks for.
     #[test]
     fn a_wrapped_decision_is_still_a_decision() {
         for command in [

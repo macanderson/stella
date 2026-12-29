@@ -1,17 +1,16 @@
 //! When a workspace file existed, and when it stopped.
 //!
-//! An anchor says a memory or an episode is about a file. Its world time is the
-//! span in which that was so, and only the filesystem and Git know it. This
-//! module asks them, so the store can record when a file went away rather than
-//! when somebody noticed.
+//! An anchor says a memory or an episode is about a file. Its world time is when
+//! that was so. The disk and Git know that, so this module asks them. The store
+//! can then say when a file went away, and not just when somebody looked.
 //!
-//! Three sources can date a deletion, and each answer carries which one it was
-//! ([`ValidityEnd`]):
+//! A deletion can be dated from these, best first. The answer says which one it
+//! was ([`ValidityEnd`]):
 //!
-//! 1. the commit that deleted the file;
-//! 2. the modification time of the nearest folder still there. Removing a file
-//!    changes its folder, so the file was gone by then;
-//! 3. the clock of the scan, when neither of the others can answer.
+//! 1. The commit that deleted the file.
+//! 2. The last change to the nearest folder still there. Taking a file out
+//!    changes its folder, so the file was gone by then.
+//! 3. The clock of the scan, when the first two cannot say.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -29,8 +28,8 @@ pub(crate) struct Ending {
     pub(crate) basis: ValidityEnd,
 }
 
-/// The modification time of a workspace file, as the start of an anchor to it.
-/// `None` when the filesystem will not say.
+/// When a file was last changed. An anchor to it starts then. `None` when the
+/// disk will not say.
 pub(crate) fn modified_at(root: &Path, path: &str) -> Option<String> {
     let modified = std::fs::metadata(root.join(path)).ok()?.modified().ok()?;
     Some(format_rfc3339(unix_secs(modified)?))
@@ -40,11 +39,11 @@ fn unix_secs(at: SystemTime) -> Option<i64> {
     i64::try_from(at.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()
 }
 
-/// Date the disappearance of each `(path, held_since)`, in order.
+/// Say when each `(path, held_since)` went away, in order.
 ///
-/// `now` is the scan's clock and the latest date any answer may carry. Git runs
-/// once for the whole list and is stopped at `deadline`; the paths it did not
-/// get to date fall through to the next source.
+/// `now` is the scan's clock. No answer is later than that. Git runs once for
+/// the whole list and stops at `deadline`. The next source dates any path it did
+/// not get to.
 pub(crate) fn endings(
     root: &Path,
     missing: &[(&str, &str)],
@@ -55,9 +54,9 @@ pub(crate) fn endings(
     missing
         .iter()
         .map(|&(path, held_since)| {
-            // A date before the anchor began is about an earlier life of the
-            // file: a deletion on another branch, or a folder whose times were
-            // copied from elsewhere.
+            // A date from before the anchor began is about some other file. It
+            // may have been deleted on another branch, or the folder may have
+            // been copied with its old times.
             let usable = |at: &String| at.as_str() >= held_since && at.as_str() <= now;
             if let Some(at) = deleted.get(path).cloned().filter(usable) {
                 return Ending {
@@ -79,7 +78,7 @@ pub(crate) fn endings(
         .collect()
 }
 
-/// The modification time of the nearest folder above `path` that still exists.
+/// When the nearest folder above `path` that is still there last changed.
 fn folder_changed_at(root: &Path, path: &str) -> Option<String> {
     Path::new(path)
         .ancestors()
@@ -90,9 +89,8 @@ fn folder_changed_at(root: &Path, path: &str) -> Option<String> {
 
 /// The commit date of each path whose newest event on `HEAD` is a deletion.
 ///
-/// `None` when Git cannot answer: no repository, no `git`, or no time left. A
-/// path that was last *added* on `HEAD` and is missing from the tree was
-/// deleted without a commit, so it gets no entry.
+/// `None` when Git cannot say: no repository, no `git`, or no time left. A path
+/// that `HEAD` still has was deleted with no commit, so it gets no entry.
 fn deletion_commits(
     root: &Path,
     missing: &[(&str, &str)],
