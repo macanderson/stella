@@ -9,9 +9,10 @@
 //! seconds for a step that thought for 8 seconds and then ran `bash` for 4
 //! minutes, and the turn then starts a step it cannot finish.
 //!
-//! [`StepPace`] keeps both times. `model` is the model call by itself.
+//! [`StepPace`] keeps three times. `model` is the model call by itself.
 //! `step` is the whole step: the same call, its tools, and any wait a tool
-//! asked for. The reserve is the larger of the two.
+//! asked for. `refused` is a call the provider turned down and is about to be
+//! asked again. The reserve is the largest of the three.
 //!
 //! # Why the larger, and not the sum
 //!
@@ -20,6 +21,20 @@
 //! step that ends sooner. A budget abort or a cut-off reply leaves the model
 //! time timed and no tool time to time. The larger of the two covers both,
 //! and the caller never has to say which kind of step it just saw.
+//!
+//! # Why a refused call has its own time
+//!
+//! A context overflow or an output-budget refusal re-runs the step. When it
+//! was the first call, `model` and `step` are both empty. The turn would then
+//! open the re-run with no forecast at all. The deadline is a fixed instant,
+//! so the time the refusal took is already off the clock. What is missing is
+//! a guess for the re-run, and the refusal is the newest one there is.
+//!
+//! `model` cannot hold it. The length-continuation forecast reads `model` as
+//! the cost of a call that answered. `refused` is the refused attempt alone.
+//! A backoff or a rate-limit wait before it is not part of the re-run. The
+//! next answer clears it. So does a swap to another provider, because it says
+//! nothing about that one's pace.
 //!
 //! # Why the last step, and not a mean
 //!
@@ -34,8 +49,9 @@
 
 use std::time::Duration;
 
-/// The pace of this turn's steps: the last model call, and the last whole
-/// step. Lives on [`crate::step::TurnState`] and dies with the turn.
+/// The pace of this turn's steps: the last model call, the last whole step,
+/// and a refused call that is about to be re-run. Lives on
+/// [`crate::step::TurnState`] and dies with the turn.
 ///
 /// Not part of a checkpoint, for the reason the other turn latches are not:
 /// a turn that resumes has a new caller with a new deadline, so it times its
@@ -44,13 +60,27 @@ use std::time::Duration;
 pub(crate) struct StepPace {
     model: Option<Duration>,
     step: Option<Duration>,
+    refused: Option<Duration>,
 }
 
 impl StepPace {
     /// Record how long one model call took, retries and all. That is what
-    /// the same call would cost again, not the one try that worked.
+    /// the same call would cost again, not the one try that worked. An
+    /// answer replaces any refusal before it as the newest forecast.
     pub(crate) fn observe_model(&mut self, took: Duration) {
         self.model = Some(took);
+        self.refused = None;
+    }
+
+    /// Record how long the provider held a call it then refused, when the
+    /// same provider is about to be asked again.
+    pub(crate) fn observe_refusal(&mut self, took: Duration) {
+        self.refused = Some(took);
+    }
+
+    /// Drop the refusal, because the next call goes to another provider.
+    pub(crate) fn forget_refusal(&mut self) {
+        self.refused = None;
     }
 
     /// Record how long one whole step took: the model call, the tools it
@@ -69,13 +99,14 @@ impl StepPace {
         self.model
     }
 
-    /// How much clock to keep for one more step. Zero until a step has been
+    /// How much clock to keep for one more step. Zero until a call has been
     /// timed, which leaves the deadline check reactive — there is nothing to
     /// forecast from yet, and a made-up number would be a guess at the model.
     pub(crate) fn reserve(&self) -> Duration {
         self.model
             .unwrap_or_default()
             .max(self.step.unwrap_or_default())
+            .max(self.refused.unwrap_or_default())
     }
 }
 
@@ -146,5 +177,38 @@ mod tests {
         pace.observe_step(Duration::from_secs(2));
 
         assert_eq!(pace.reserve(), Duration::from_secs(2));
+    }
+
+    /// A refusal is time the re-run may need. It is not the cost of a call
+    /// that answered, which is what the continuation forecast asks for.
+    #[test]
+    fn a_refused_call_raises_the_reserve_and_not_the_continuation_forecast() {
+        let mut pace = StepPace::default();
+        pace.observe_model(Duration::from_secs(5));
+        pace.observe_step(Duration::from_secs(6));
+        pace.observe_refusal(Duration::from_secs(60));
+
+        assert_eq!(pace.reserve(), Duration::from_secs(60));
+        assert_eq!(pace.model(), Some(Duration::from_secs(5)));
+    }
+
+    /// One slow refusal cannot hold the turn back once a call has answered.
+    #[test]
+    fn an_answered_call_clears_the_refusal() {
+        let mut pace = StepPace::default();
+        pace.observe_refusal(Duration::from_secs(60));
+        pace.observe_model(Duration::from_secs(5));
+
+        assert_eq!(pace.reserve(), Duration::from_secs(5));
+    }
+
+    /// Two refusals in a row do not add up, and the older one does not win.
+    #[test]
+    fn the_newest_refusal_is_the_one_that_counts() {
+        let mut pace = StepPace::default();
+        pace.observe_refusal(Duration::from_secs(60));
+        pace.observe_refusal(Duration::from_secs(20));
+
+        assert_eq!(pace.reserve(), Duration::from_secs(20));
     }
 }

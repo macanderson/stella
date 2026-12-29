@@ -198,6 +198,10 @@ impl<'a> Engine<'a> {
         // across an await and contention-free — the observer runs serially
         // within this call.
         let attempt_reasons: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        // The newest failed attempt's own latency. The caller may re-run the
+        // step after a refusal, and this is its forecast for that re-run
+        // (`driver::step_pace`). A Mutex for the same reason as above.
+        let last_attempt = std::sync::Mutex::new(std::time::Duration::ZERO);
         let mut park = RateLimitPark {
             engine: self,
             budget,
@@ -214,6 +218,7 @@ impl<'a> Engine<'a> {
             // individually): the failed call's own latency, never
             // cumulative across earlier attempts or backoff sleeps.
             |attempt, error, attempt_duration| {
+                *last_attempt.lock().unwrap_or_else(|p| p.into_inner()) = attempt_duration;
                 attempt_reasons
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -271,6 +276,7 @@ impl<'a> Engine<'a> {
                 if soft_stopped {
                     return Err(ModelCallFailure::SoftStopped);
                 }
+                let refused_after = *last_attempt.lock().unwrap_or_else(|p| p.into_inner());
                 // A context overflow is withheld from the terminal events and
                 // the breaker: the caller may still recover it, and an
                 // oversized request is the engine's accounting miss, not
@@ -279,6 +285,7 @@ impl<'a> Engine<'a> {
                     return Err(ModelCallFailure::ContextOverflow {
                         message: error.to_string(),
                         attempt_reasons: reasons,
+                        refused_after,
                     });
                 }
                 // Withheld for the same reason the overflow above is: an
@@ -294,6 +301,7 @@ impl<'a> Engine<'a> {
                     return Err(ModelCallFailure::OutputBudgetExceeded {
                         message: error.to_string(),
                         attempt_reasons: reasons,
+                        refused_after,
                         affordable_output_tokens: *affordable_output_tokens,
                     });
                 }

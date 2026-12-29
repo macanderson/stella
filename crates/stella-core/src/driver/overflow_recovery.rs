@@ -57,6 +57,8 @@
 //! resumed turn starts the allowance over, which only re-permits a bounded
 //! amount of work.
 
+use std::time::Duration;
+
 use stella_protocol::{AgentEvent, MODEL_CALL_FAILED_PREFIX};
 
 use super::{Engine, bus};
@@ -163,6 +165,9 @@ pub(crate) enum ModelCallFailure {
         /// Every failed attempt's reason, in order — the `RetriesExhausted`
         /// payload if this ends up surfacing terminally.
         attempt_reasons: Vec<String>,
+        /// How long the provider held the attempt it refused. Any backoff or
+        /// rate-limit wait earlier in the ladder is left out.
+        refused_after: Duration,
     },
     /// The user asked the turn to stop while it was parked on a
     /// park-eligible failure, and the park honored the latch (#2743). The
@@ -183,6 +188,9 @@ pub(crate) enum ModelCallFailure {
         /// Every failed attempt's reason, in order — the `RetriesExhausted`
         /// payload if this ends up surfacing terminally.
         attempt_reasons: Vec<String>,
+        /// How long the provider held the attempt it refused. Any backoff or
+        /// rate-limit wait earlier in the ladder is left out.
+        refused_after: Duration,
         /// The ceiling the provider said it could afford, when it named one.
         affordable_output_tokens: Option<u32>,
     },
@@ -204,7 +212,7 @@ impl<'a> Engine<'a> {
         state: &mut TurnState,
         events: &EventSender,
     ) -> Option<StepOutcome> {
-        let (message, attempt_reasons) = match failure {
+        let (message, attempt_reasons, refused_after) = match failure {
             ModelCallFailure::Exhausted {
                 message,
                 attempt_reasons,
@@ -261,7 +269,8 @@ impl<'a> Engine<'a> {
             ModelCallFailure::ContextOverflow {
                 message,
                 attempt_reasons,
-            } => (message, attempt_reasons),
+                refused_after,
+            } => (message, attempt_reasons, refused_after),
             // Settled here rather than in the ladder so every ending of a
             // model call leaves through one door, and byte-identical to
             // `super::step_boundary`'s exit: the same reason string, the same
@@ -289,6 +298,7 @@ impl<'a> Engine<'a> {
             ModelCallFailure::OutputBudgetExceeded {
                 message,
                 attempt_reasons,
+                refused_after,
                 affordable_output_tokens,
             } => {
                 self.emit_lifecycle(
@@ -314,6 +324,7 @@ impl<'a> Engine<'a> {
                             ),
                             retryable: true,
                         });
+                        state.pace.observe_refusal(refused_after);
                         state.step += 1;
                         None
                     }
@@ -342,6 +353,7 @@ impl<'a> Engine<'a> {
                     ),
                     retryable: true,
                 });
+                state.pace.observe_refusal(refused_after);
                 state.step += 1;
                 None
             }

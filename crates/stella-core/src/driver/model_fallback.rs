@@ -207,6 +207,8 @@ impl<'a> Engine<'a> {
             ),
             retryable: true,
         });
+        // The old provider's refusal says nothing about the new one's pace.
+        state.pace.forget_refusal();
         // The retried call is a new step, mirroring overflow recovery: its
         // receipts can never collide with what the failed step emitted.
         state.step += 1;

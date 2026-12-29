@@ -2,8 +2,11 @@
 //! provider call never starts, an already-breached turn never pays for
 //! compaction, a billed completion and its usage envelope land exactly once
 //! even when a speculation is still in flight, both top-of-step aborts
-//! hand back a transcript the next provider call still accepts, and a step
-//! with a slow tool stops the turn before the deadline instead of after it.
+//! hand back a transcript the next provider call still accepts, and a slow
+//! tool or a slow refused call stops the turn before the deadline instead of
+//! after it.
+
+use std::collections::VecDeque;
 
 use super::*;
 
@@ -460,11 +463,8 @@ async fn a_normal_completion_charges_the_budget_exactly_once() {
 }
 
 /// A `ToolExecutor` whose one tool sleeps, so the step around it costs far
-/// more than the model call inside it.
-///
-/// Real time, because the reserve is real time: the driver reads
-/// `Instant::now`, and a paused tokio clock would leave every step measured
-/// at zero.
+/// more than the model call inside it. The sleep runs on the paused clock,
+/// which is the one [`PausedSleeper`] hands the driver.
 struct SlowTool {
     took: std::time::Duration,
 }
@@ -539,5 +539,213 @@ async fn a_slow_tool_stops_the_turn_before_the_deadline() {
         reason.contains("cannot finish"),
         "the turn must stop while the deadline is still ahead, not report an \
          overrun after crossing it: {reason}"
+    );
+}
+
+/// Answers each call after its own delay, on the paused clock. Running past
+/// the script is a test failure, so a call the turn should never have made
+/// cannot pass unseen.
+struct TimedProvider {
+    id: &'static str,
+    script: TokioMutex<VecDeque<TimedReply>>,
+    calls: AtomicU32,
+}
+
+/// How many seconds the provider holds the call, and what it then says.
+type TimedReply = (u64, Result<CompletionResultAlias, ProviderError>);
+
+impl TimedProvider {
+    fn new(id: &'static str, script: impl IntoIterator<Item = TimedReply>) -> Self {
+        Self {
+            id,
+            script: TokioMutex::new(script.into_iter().collect()),
+            calls: AtomicU32::new(0),
+        }
+    }
+
+    fn calls(&self) -> u32 {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl Provider for TimedProvider {
+    fn id(&self) -> &str {
+        self.id
+    }
+
+    async fn complete_ref(
+        &self,
+        _req: CompletionRequestRef<'_>,
+    ) -> Result<CompletionResultAlias, ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let (secs, reply) = self
+            .script
+            .lock()
+            .await
+            .pop_front()
+            .expect("the turn made a call the script does not have");
+        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+        reply
+    }
+}
+
+/// Hands the turn one replacement provider.
+struct SwapTo<'p>(&'p dyn Provider);
+
+impl crate::ports::FallbackResolver for SwapTo<'_> {
+    fn resolve_fallback(
+        &self,
+        _failed_provider_id: &str,
+    ) -> Option<crate::ports::ResolvedFallback<'_>> {
+        Some(crate::ports::ResolvedFallback {
+            provider: self.0,
+            reason: "scripted".into(),
+        })
+    }
+}
+
+fn context_overflow() -> Result<CompletionResultAlias, ProviderError> {
+    Err(ProviderError::ContextOverflow {
+        message: "prompt is too long".into(),
+    })
+}
+
+/// One turn on the paused clock with `deadline_secs` to spend.
+async fn run_against_deadline(
+    provider: &TimedProvider,
+    fallback: Option<&dyn crate::ports::FallbackResolver>,
+    deadline_secs: u64,
+) -> TurnOutcome {
+    let tools = CountingTools {
+        calls: Arc::new(AtomicU32::new(0)),
+    };
+    let sleeper = PausedSleeper;
+    let seams = TurnCapabilities {
+        fallback,
+        ..TurnCapabilities::none()
+    };
+    let engine = Engine::assemble(provider, &tools, EngineConfig::default(), &sleeper, seams);
+    let mut messages = vec![
+        CompletionMessage::system("sys"),
+        CompletionMessage::user("the task"),
+    ];
+    let mut budget = BudgetGuard::new(BudgetMode::Off, None, None);
+    let deadline = sleeper.now() + std::time::Duration::from_secs(deadline_secs);
+    budget.set_task_deadline(Some(deadline));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    engine.run_turn(&mut messages, &mut budget, &tx).await
+}
+
+/// The reason of a turn that stopped while its deadline was still ahead.
+fn early_stop_reason(outcome: TurnOutcome) -> String {
+    let TurnOutcome::Aborted { reason, kind, .. } = outcome else {
+        panic!("expected the deadline stop, got {outcome:?}");
+    };
+    assert_eq!(kind, AbortKind::DeliberateStop, "{reason}");
+    assert!(
+        reason.contains("cannot finish"),
+        "the turn must stop before the deadline, not after it: {reason}"
+    );
+    reason
+}
+
+/// The first call is refused after 60s and re-run with 40s left. No call has
+/// succeeded yet, so the refusal is the only time there is to go on.
+#[tokio::test(start_paused = true)]
+async fn a_slow_refused_first_call_is_not_re_run_past_the_deadline() {
+    let provider = TimedProvider::new(
+        "scripted",
+        [(60, context_overflow()), (60, Ok(text_result("late")))],
+    );
+
+    let outcome = run_against_deadline(&provider, None, 100).await;
+
+    assert_eq!(provider.calls(), 1, "40s left for a 60s call: {outcome:?}");
+    early_stop_reason(outcome);
+}
+
+/// The output-budget rung re-runs the step too, from its own arm.
+#[tokio::test(start_paused = true)]
+async fn a_slow_output_budget_refusal_is_not_re_run_past_the_deadline() {
+    let refused = Err(ProviderError::OutputBudgetExceeded {
+        message: "can only afford 50000".into(),
+        affordable_output_tokens: Some(50_000),
+    });
+    let provider = TimedProvider::new("scripted", [(60, refused), (60, Ok(text_result("late")))]);
+
+    let outcome = run_against_deadline(&provider, None, 100).await;
+
+    assert_eq!(provider.calls(), 1, "40s left for a 60s call: {outcome:?}");
+    early_stop_reason(outcome);
+}
+
+/// A 5s step, then a call refused after 40s, with 10s left. The stop quotes
+/// the 40s, and 40s is not what the last step took.
+#[tokio::test(start_paused = true)]
+async fn a_stop_after_a_refusal_does_not_blame_the_last_step() {
+    let provider = TimedProvider::new(
+        "scripted",
+        [
+            (5, Ok(tool_call_result("call", "bash"))),
+            (40, context_overflow()),
+            (40, Ok(text_result("late"))),
+        ],
+    );
+
+    let outcome = run_against_deadline(&provider, None, 55).await;
+
+    assert_eq!(provider.calls(), 2, "10s left for a 40s call: {outcome:?}");
+    let reason = early_stop_reason(outcome);
+    assert!(reason.contains("40.0s"), "{reason}");
+    assert!(!reason.contains("last step"), "{reason}");
+}
+
+/// The other direction: only the refused attempt is timed. The 300s wait in
+/// front of it was the provider's rate limit, and the re-run does not repeat
+/// it.
+#[tokio::test(start_paused = true)]
+async fn a_rate_limit_wait_before_a_refusal_does_not_stop_the_turn() {
+    let limited = Err(ProviderError::RateLimited {
+        message: "429".into(),
+        retry_after_ms: Some(300_000),
+    });
+    let provider = TimedProvider::new(
+        "scripted",
+        [
+            (1, limited),
+            (1, context_overflow()),
+            (5, Ok(text_result("done"))),
+        ],
+    );
+
+    let outcome = run_against_deadline(&provider, None, 500).await;
+
+    assert!(
+        matches!(outcome, TurnOutcome::Completed { .. }),
+        "the re-run needs 5s and has over 100s: {outcome:?}"
+    );
+}
+
+/// Two recovery rungs fail at 30s each, the third refusal spends the ladder,
+/// and another provider takes over with 25s left. How long the first one took
+/// to refuse says nothing about the second.
+#[tokio::test(start_paused = true)]
+async fn a_provider_swap_drops_the_refused_providers_time() {
+    let narrow = TimedProvider::new(
+        "narrow",
+        [
+            (30, context_overflow()),
+            (30, context_overflow()),
+            (30, context_overflow()),
+        ],
+    );
+    let wide = TimedProvider::new("wide", [(5, Ok(text_result("rescued")))]);
+
+    let outcome = run_against_deadline(&narrow, Some(&SwapTo(&wide)), 115).await;
+
+    assert!(
+        matches!(outcome, TurnOutcome::Completed { ref text, .. } if text == "rescued"),
+        "the replacement needs 5s and has 25s: {outcome:?}"
     );
 }
