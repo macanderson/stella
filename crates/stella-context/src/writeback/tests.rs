@@ -499,7 +499,7 @@ async fn re_learning_a_forgotten_memory_keeps_it_suppressed() {
     );
     assert_eq!(
         receipt.suppressed_memory_node_ids,
-        [node.public_id.clone()],
+        std::slice::from_ref(&node.public_id),
         "and the receipt says the memory it wrote is not recallable"
     );
 
