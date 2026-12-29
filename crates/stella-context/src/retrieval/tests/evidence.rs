@@ -41,10 +41,9 @@ const CONTAMINANTS: [&str; 5] = [
 /// and no distinctive term with any of them.
 const QUERY: &str = "restore the deck keybinding for scrollback paging";
 
-/// The workspace's whole domain vocabulary — which is exactly the scope a
-/// session hands recall today: `Domains::names()` (`stella-cli/src/memory.rs`)
-/// → `session_host` → `ScopedStore::query` → `recall_scoped_excluding`. No
-/// caller narrows it per query.
+/// The workspace's whole domain vocabulary. In production it is
+/// `Domains::names()` (`stella-cli/src/memory.rs`), handed to
+/// `recall_scoped_excluding` by `ScopedStore::query`.
 const VOCABULARY: [&str; 3] = ["retrieval", "tui", "bench"];
 
 fn base_query(goal: &str) -> ContextQuery {
@@ -300,8 +299,8 @@ fn vocabulary() -> Vec<String> {
 /// any tag at all", which is a fact about the *node*, never about *this
 /// query*. Evidence must be query-conditional or it is not evidence.
 ///
-/// This is the shape production had when the rung first shipped — the session
-/// hands recall its whole vocabulary and nothing narrows it — and reflection
+/// This is the shape production had when the rung first shipped — recall got the
+/// whole vocabulary and nothing narrowed it — and reflection
 /// write-back tags every episode whose turn touched files, so admitting on it
 /// re-opened #2289 at full width: the same tagged notes on every prompt,
 /// forever.
@@ -312,7 +311,7 @@ fn vocabulary() -> Vec<String> {
 async fn a_full_vocabulary_domain_scope_is_not_evidence() {
     let (_dir, store) = domain_tagged_store().await;
     let scope = RecallScope {
-        session: vocabulary(),
+        vocabulary: vocabulary(),
         query: vocabulary(),
     };
     let result = store
@@ -337,15 +336,15 @@ async fn a_full_vocabulary_domain_scope_is_not_evidence() {
 /// Same corpus and same prompt as
 /// [`a_full_vocabulary_domain_scope_is_not_evidence`] — only the query scope
 /// differs, from the whole vocabulary to one domain of it. Notes 0 and 3 carry
-/// `retrieval` and are admitted; the `tui` and `bench` notes are refused
-/// despite being just as tagged, just as recent, and just as irrelevant to the
-/// prompt. Nothing here has term overlap beyond glue, so domain overlap is the
+/// `retrieval` and are admitted; the `tui` and `bench` notes belong to other
+/// domains and are left out before the gate, despite being just as tagged, just
+/// as recent, and just as irrelevant to the prompt. Nothing here has term overlap beyond glue, so domain overlap is the
 /// only channel that could have admitted them.
 #[tokio::test]
 async fn a_narrowed_domain_scope_is_evidence() {
     let (_dir, store) = domain_tagged_store().await;
     let scope = RecallScope {
-        session: vocabulary(),
+        vocabulary: vocabulary(),
         query: vec!["retrieval".to_string()],
     };
     let result = store
@@ -360,15 +359,16 @@ async fn a_narrowed_domain_scope_is_evidence() {
         "exactly the nodes in the domain THIS query selected"
     );
     assert_eq!(
-        result.no_evidence_cut, 3,
-        "the other two domains' notes are refused, and reported"
+        result.out_of_scope_cut, 3,
+        "the other two domains' notes are left out, and reported"
     );
+    assert_eq!(result.no_evidence_cut, 0, "nothing else needed refusing");
 }
 
-/// The convenience entry point takes only a session scope, so it cannot admit
-/// on domain overlap however the corpus is tagged — the posture its doc
-/// comment claims. A caller with no per-query scope gets the conservative
-/// behavior by construction rather than by remembering to ask for it.
+/// The convenience entry point is not told the vocabulary, so nothing shows that
+/// its domains are a narrowing and it cannot admit on domain overlap however the
+/// corpus is tagged. A caller that does not know the vocabulary gets the
+/// conservative behavior by construction rather than by remembering to ask.
 #[tokio::test]
 async fn recall_scoped_alone_never_admits_on_domain() {
     let (_dir, store) = domain_tagged_store().await;
@@ -376,7 +376,7 @@ async fn recall_scoped_alone_never_admits_on_domain() {
         .recall_scoped(&base_query(QUERY), &vocabulary())
         .await
         .unwrap();
-    assert!(result.frames.is_empty(), "no per-query scope, no admission");
+    assert!(result.frames.is_empty(), "no vocabulary, no admission");
     assert_eq!(result.no_evidence_cut, 5);
 }
 

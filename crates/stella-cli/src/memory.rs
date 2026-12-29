@@ -30,8 +30,8 @@ use std::path::{Path, PathBuf};
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use stella_context::{
-    Clock, ContextDelta, ContextStore, DomainInput, EpisodeInput, EpisodeOutcome, FactAssertion,
-    HashEmbedder, NodeInput, NodeKind, RecallTier, SystemClock, format_rfc3339,
+    Clock, ContextDelta, ContextStore, EpisodeInput, EpisodeOutcome, HashEmbedder, RecallTier,
+    SystemClock, TaxonomyDomain, TaxonomySnapshot, format_rfc3339,
 };
 use stella_learn::skills::{self, SelectionConfig, Skill};
 
@@ -104,6 +104,7 @@ pub(crate) mod uses;
 // #753: deterministic validation — the first pruning-eligible evidence source,
 // so the retirement sweep fires without a human.
 pub(crate) mod validation;
+pub(crate) mod world_time;
 use private_state::resolve_context_db_path;
 #[cfg(test)]
 use projection::{is_suppressed_local_frame, project_recalled_frame};
@@ -1112,69 +1113,32 @@ impl SessionMemory {
         let _ = self.store.upsert(delta).await;
     }
 
-    /// Persist the `stella init` taxonomy into the context plane: each domain
-    /// as a described domain record, and each of its path prefixes as a
-    /// bi-temporal `covers_path` fact. Re-running `init` after the taxonomy
-    /// shifts supersedes stale beliefs instead of deleting them, so
-    /// "what did we believe at T1" still answers (L-C3).
+    /// Persist the `stella init` taxonomy into the context plane.
     ///
-    /// Known limitation (deliberately deferred): `covers_path` *facts* are
-    /// versioned (a moved path's old fact is superseded), but the File node's
-    /// `node_domains` tags are insert-only — re-running `init` after a path
-    /// moves from domain A to B adds the B tag without removing A. This does
-    /// NOT break recall correctness: the session scopes recall to the *full
-    /// current taxonomy*, so the node still passes the scope filter via B; the
-    /// residual is only a domain-overlap ranking boost for A, and only while A
-    /// itself remains a taxonomy domain.
-    ///
-    /// Two fixes were considered and both deferred:
-    /// - Versioned node-domain associations (mirroring the fact model) — the
-    ///   correct design, but a `stella-context` schema change (`node_domains`
-    ///   gains validity columns, and every scope query must filter live rows).
-    ///   Disproportionate to a ranking-edge, and higher-risk right after the
-    ///   store's DuckDB→SQLite migration.
-    /// - Retiring taxonomy-owned tags before re-adding (a `node_domains`
-    ///   rewrite) — rejected as brittle: it relies on the unenforced invariant
-    ///   that only the taxonomy ever tags File nodes, so it would silently wipe
-    ///   a tag written by any future source.
-    pub async fn record_taxonomy(&self, taxonomy: &crate::domains::Domains) {
+    /// The snapshot is the whole taxonomy, so a path that moved to another
+    /// domain gets its owner corrected and a path the taxonomy dropped
+    /// loses it. The old beliefs are closed and kept, so "what did we believe
+    /// at T1" still answers (L-C3).
+    pub async fn record_taxonomy(
+        &self,
+        taxonomy: &Domains,
+    ) -> Result<(), stella_context::ContextError> {
         let domains = taxonomy
             .domains
             .iter()
-            .map(|d| DomainInput {
+            .map(|d| TaxonomyDomain {
                 name: d.name.clone(),
                 description: (!d.description.is_empty()).then(|| d.description.clone()),
+                paths: d.paths.clone(),
             })
             .collect();
-        let facts = taxonomy
-            .domains
-            .iter()
-            .flat_map(|d| {
-                d.paths.iter().map(|path| {
-                    // Tag the nodes themselves, not just the edge — node-level
-                    // tags are what `recall_scoped`'s domain filter and
-                    // overlap boost read (`node_domains` rows come from the
-                    // subject/object inputs, never from the fact's own tags).
-                    let subject = NodeInput::new(NodeKind::Concept, &d.name)
-                        .with_uri(format!("domain://{}", d.name))
-                        .with_domains([d.name.clone()]);
-                    let object = NodeInput::new(NodeKind::File, path)
-                        .with_uri(format!("file://{path}"))
-                        .with_domains([d.name.clone()]);
-                    let mut fact = FactAssertion::new(subject, "covers_path", object)
-                        .with_domains([d.name.clone()]);
-                    // A domain legitimately covers several paths at once.
-                    fact.multivalued = true;
-                    fact
-                })
+        self.store
+            .upsert(ContextDelta {
+                taxonomy: Some(TaxonomySnapshot { domains }),
+                ..Default::default()
             })
-            .collect();
-        let delta = ContextDelta {
-            domains,
-            facts,
-            ..Default::default()
-        };
-        let _ = self.store.upsert(delta).await;
+            .await?;
+        Ok(())
     }
 }
 

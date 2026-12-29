@@ -146,7 +146,7 @@ pub(crate) fn separation_checked_proposer(
              would disarm that grant; record the authorship first, or have a different \
              identity run this"
         )),
-        Some(author) if author == approver => Err(format!(
+        Some(author) if crate::identity::is_same_person(author, approver) => Err(format!(
             "proposer/approver separation is on: {author} authored {lineage_id}, which \
              holds a live blocking grant — {act} would disarm it, and its author cannot \
              do that alone; a different identity must run this"

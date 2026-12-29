@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::clock;
+use super::identity::IdentityBasis;
 
 /// How long a declined claim stays declined, unless the caller says otherwise.
 ///
@@ -92,6 +93,10 @@ pub struct DecisionEvent {
     /// Who. A local username is enough for solo mode; team mode carries a real
     /// identity.
     pub actor: String,
+    /// What `actor` rests on. Absent on an event written before this was
+    /// recorded, which means nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_basis: Option<IdentityBasis>,
     /// Why — required in spirit for a decline, since a decline with no reason is
     /// evidence nobody can act on later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,6 +117,13 @@ pub struct DecisionEvent {
 }
 
 impl DecisionEvent {
+    /// Say what this event's actor rests on.
+    #[must_use]
+    pub fn with_actor_basis(mut self, basis: IdentityBasis) -> Self {
+        self.actor_basis = Some(basis);
+        self
+    }
+
     /// A keep: publish `lineage_id` to `published_to`.
     pub fn keep(
         candidate_id: impl Into<String>,
@@ -126,6 +138,7 @@ impl DecisionEvent {
             decision: Decision::Keep,
             at: at.into(),
             actor: actor.into(),
+            actor_basis: None,
             reason: None,
             cooldown_until: None,
             published_to: Some(published_to.into()),
@@ -155,6 +168,7 @@ impl DecisionEvent {
             decision: Decision::Ignore,
             at,
             actor: actor.into(),
+            actor_basis: None,
             reason,
             cooldown_until,
             published_to: None,
@@ -268,6 +282,21 @@ mod tests {
             Some("the repo moved off this tool".to_string()),
             None,
         )
+    }
+
+    /// The basis travels with the event, and a line written before it existed
+    /// reads as "nobody recorded one" and keeps its bytes.
+    #[test]
+    fn an_actor_basis_round_trips_and_its_absence_is_not_filled_in() {
+        let old = serde_json::to_string(&ignored("c-1", NOW)).unwrap();
+        assert!(!old.contains("actor_basis"), "{old}");
+        let read: DecisionEvent = serde_json::from_str(&old).unwrap();
+        assert_eq!(read.actor_basis, None);
+
+        let new = ignored("c-1", NOW).with_actor_basis(IdentityBasis::OsAccount);
+        let line = serde_json::to_string(&new).unwrap();
+        assert!(line.contains(r#""actor_basis":"os_account""#), "{line}");
+        assert_eq!(serde_json::from_str::<DecisionEvent>(&line).unwrap(), new);
     }
 
     #[test]

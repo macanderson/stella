@@ -27,11 +27,12 @@ use stella_records::records::DecisionEvent;
 use stella_records::records::promotion::{LedgerAction, PromotionEvent};
 use stella_tui::KeepStrength;
 
-use crate::context_cmd::review::{actor, published_record_at};
+use crate::context_cmd::review::published_record_at;
 use crate::context_records::{
     append_decision, append_promotion, now_rfc3339, publication_path, read_governance,
     replace_record, separation_checked_proposer, write_record,
 };
+use crate::identity::account;
 
 /// The `precedence` a `!!!` record is saved at.
 ///
@@ -83,7 +84,7 @@ pub(crate) fn publish(root: &Path, keep: KeepStrength, statement: &str) -> Resul
         ));
     }
     let set_id = crate::ingest_cmd::derive_set_id(root);
-    let mut record = record(&set_id, keep, statement, &actor())?;
+    let mut record = record(&set_id, keep, statement, &account().name)?;
     let path = publication_path(root, rec::SharingScope::Repository, &record.lineage_id)
         .ok_or_else(|| "cannot work out where to publish this record".to_string())?;
 
@@ -132,11 +133,11 @@ pub(crate) fn publish(root: &Path, keep: KeepStrength, statement: &str) -> Resul
             // grant the lineage holds. Under separation, an author may not
             // disarm their own record alone.
             let governance = read_governance(root)?;
-            let approver = actor();
+            let approver = account();
             let proposer = separation_checked_proposer(
                 root,
                 &record.lineage_id,
-                &approver,
+                &approver.name,
                 "superseding it from the composer",
             )?;
             append_promotion(
@@ -148,7 +149,8 @@ pub(crate) fn publish(root: &Path, keep: KeepStrength, statement: &str) -> Resul
                     lineage_id: record.lineage_id.clone(),
                     from: "active".to_string(),
                     to: "superseded".to_string(),
-                    approver,
+                    approver: approver.name,
+                    approver_basis: Some(approver.basis),
                     proposer,
                     reason: format!(
                         "{old_id} superseded by {} — kept from the composer",
@@ -170,13 +172,15 @@ pub(crate) fn publish(root: &Path, keep: KeepStrength, statement: &str) -> Resul
         .strip_prefix(root)
         .map(|rel| rel.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| path.display().to_string());
+    let actor = account();
     let mut event = DecisionEvent::keep(
         candidate_id(&record.lineage_id),
         record.lineage_id.clone(),
-        actor(),
+        actor.name,
         now_rfc3339(),
         recorded_path,
-    );
+    )
+    .with_actor_basis(actor.basis);
     if let Some(old_id) = &superseded {
         event.reason = Some(format!("supersedes {old_id}"));
     }

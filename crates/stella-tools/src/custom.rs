@@ -986,6 +986,7 @@ async fn run_custom_process(
     // Manifest env is deliberately set BEFORE the scrub (a credential-shaped
     // manifest entry is stripped like an inherited one).
     crate::subprocess_env::scrub_spawn_env(&mut cmd);
+    crate::person_decisions::mark_agent_child(&mut cmd);
     // The STELLA_INPUT_* exports come AFTER the scrub: an input property
     // named `api_token` exports as STELLA_INPUT_API_TOKEN, whose `_TOKEN`
     // suffix the credential scrub matches — scrubbing after the export

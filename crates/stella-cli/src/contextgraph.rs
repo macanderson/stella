@@ -157,7 +157,7 @@ impl PlaneProvider for ScopedStore {
         // definitely wrong.
         let excluded = (self.suppression)().map_err(ContextError::InvalidInput)?;
         let scope = RecallScope {
-            session: self.domains.names(),
+            vocabulary: self.domains.names(),
             query: query_domain_scope(&self.domains, &query.anchors),
         };
         Ok(self

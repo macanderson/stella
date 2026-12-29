@@ -96,6 +96,10 @@ pub(crate) struct EdgeView {
     pub dst_id: i64,
     pub recorded_at: String,
     pub superseded_at: Option<String>,
+    pub valid_from: Option<String>,
+    pub valid_to: Option<String>,
+    /// What `valid_to` rests on, when the writer that ended the edge said.
+    pub valid_to_basis: Option<String>,
 }
 
 /// Sequence disambiguating two facts asserted within the same clock second,
@@ -216,15 +220,26 @@ pub(crate) fn close_edge(
 /// time only (see `as_of_ignores_world_validity_valid_from_valid_to`) — still
 /// reports the edge as believed. `valid_at` is what hides it from the present.
 ///
+/// `basis` says what the date rests on, and is stored in the edge's
+/// `valid_to_basis` property. A commit's date and a scan's clock are not the
+/// same claim, and the date alone cannot say which one it is.
+///
+/// The world interval may not invert, for the reason [`close_edge`] gives: a
+/// date before the edge's own `valid_from` moves up to it.
+///
 /// Never deletes (`L-C3`): "what was true at T1" must still answer.
 pub(crate) fn end_world_validity(
     conn: &Connection,
     edge_id: i64,
     valid_to: &str,
+    basis: &str,
 ) -> Result<bool, ContextError> {
     let changed = conn.execute(
-        "UPDATE edge SET valid_to = ?2 WHERE id = ?1 AND valid_to IS NULL",
-        params![edge_id, valid_to],
+        "UPDATE edge SET
+             valid_to = MAX(COALESCE(valid_from, ?2), ?2),
+             properties = json_set(COALESCE(properties, '{}'), '$.valid_to_basis', ?3)
+         WHERE id = ?1 AND valid_to IS NULL",
+        params![edge_id, valid_to, basis],
     )?;
     Ok(changed > 0)
 }
@@ -239,6 +254,8 @@ pub(crate) struct OpenAnchor {
     /// The anchoring record's content — a memory's text or an episode's
     /// summary — for reporting which record goes stale.
     pub source: String,
+    /// The edge's `valid_from`, or its `recorded_at` when it has none.
+    pub held_since: String,
 }
 
 /// Every `rel` anchor still believed *and* still holding in the world.
@@ -252,7 +269,7 @@ pub(crate) struct OpenAnchor {
 /// Returned in edge-id order so a scan's report is stable between runs.
 pub(crate) fn open_anchors(conn: &Connection, rel: &str) -> Result<Vec<OpenAnchor>, ContextError> {
     let mut stmt = conn.prepare(
-        "SELECT e.id, dst.uri, src.content
+        "SELECT e.id, dst.uri, src.content, COALESCE(e.valid_from, e.recorded_at)
          FROM edge e
          JOIN node dst ON dst.id = e.dst_id
          JOIN node src ON src.id = e.src_id
@@ -267,6 +284,7 @@ pub(crate) fn open_anchors(conn: &Connection, rel: &str) -> Result<Vec<OpenAncho
             edge_id: r.get(0)?,
             uri: r.get(1)?,
             source: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            held_since: r.get(3)?,
         })
     })?;
     let mut out = Vec::new();
@@ -290,13 +308,17 @@ pub(crate) fn edges_as_of(
             dst_id: r.get(2)?,
             recorded_at: r.get(3)?,
             superseded_at: r.get(4)?,
+            valid_from: r.get(5)?,
+            valid_to: r.get(6)?,
+            valid_to_basis: r.get(7)?,
         })
     };
     let mut out = Vec::new();
     match as_of {
         None => {
             let mut stmt = conn.prepare(
-                "SELECT rel, src_id, dst_id, recorded_at, superseded_at
+                "SELECT rel, src_id, dst_id, recorded_at, superseded_at, valid_from, valid_to,
+                        json_extract(properties, '$.valid_to_basis')
                  FROM edge WHERE superseded_at IS NULL",
             )?;
             for r in stmt.query_map([], map)? {
@@ -305,7 +327,8 @@ pub(crate) fn edges_as_of(
         }
         Some(t) => {
             let mut stmt = conn.prepare(
-                "SELECT rel, src_id, dst_id, recorded_at, superseded_at
+                "SELECT rel, src_id, dst_id, recorded_at, superseded_at, valid_from, valid_to,
+                        json_extract(properties, '$.valid_to_basis')
                  FROM edge
                  WHERE recorded_at <= ?1 AND (superseded_at IS NULL OR superseded_at > ?1)",
             )?;

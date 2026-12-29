@@ -46,6 +46,7 @@ pub mod bridge;
 pub mod clock;
 pub mod decision;
 pub mod handle;
+pub mod identity;
 pub mod promotion;
 pub mod registry;
 pub mod render;
@@ -59,6 +60,7 @@ pub use bridge::{
 };
 pub use decision::{Decision, DecisionEvent, should_repropose};
 pub use handle::assign_handles;
+pub use identity::IdentityBasis;
 pub use registry::{Entry, Facts, Registry};
 pub use render::{
     CACHED_HEADING, CACHED_RECORD_BUDGET_CHARS, Channel, RenderInput, RenderedChannel,

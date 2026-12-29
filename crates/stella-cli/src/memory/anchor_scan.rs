@@ -20,7 +20,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use colored::Colorize;
-use stella_context::{AnchorView, Clock, ContextStore, SystemClock};
+use stella_context::{AnchorView, Clock, ContextStore, SystemClock, ValidityEnd};
+
+use crate::memory::world_time::{self, Ending};
 
 /// Time cap for the auto sweep at mount. Each anchor costs one file
 /// check, and a slow disk — not a long list — is what could make that
@@ -29,14 +31,10 @@ use stella_context::{AnchorView, Clock, ContextStore, SystemClock};
 /// so no anchor can wait forever.
 const MOUNT_SCAN_BUDGET: Duration = Duration::from_millis(200);
 
-/// One anchor the scan found pointing at a file that is no longer there.
-struct StaleAnchor {
-    edge_id: i64,
-    path: String,
-    /// The anchoring record's text — a memory's content or an episode's
-    /// summary — so the report can name what goes stale.
-    source: String,
-}
+/// How long `stella memory validate` waits for Git to date the files that are
+/// gone. Somebody asked for this scan and is watching it, so it gets longer
+/// than the mount sweep does.
+const VALIDATE_GIT_BUDGET: Duration = Duration::from_secs(10);
 
 /// Open this workspace's context store, if it has one yet. `Ok(None)` is not
 /// an error; it means there is no `context.db` yet. Both callers below treat
@@ -129,14 +127,9 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
         );
     }
 
-    let stale: Vec<StaleAnchor> = anchors
+    let stale: Vec<AnchorView> = anchors
         .into_iter()
         .filter(|a| !workspace_root.join(&a.path).exists())
-        .map(|a| StaleAnchor {
-            edge_id: a.edge_id,
-            path: a.path,
-            source: a.source,
-        })
         .collect();
 
     if stale.is_empty() {
@@ -149,11 +142,13 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
         "⚠".yellow(),
         stale.len()
     );
-    for a in &stale {
+    let endings = date_endings(workspace_root, &stale, Instant::now() + VALIDATE_GIT_BUDGET);
+    for (a, ending) in stale.iter().zip(&endings) {
         println!(
-            "    {} — {}",
+            "    {} — {}\n      {}",
             a.path.yellow(),
-            a.source.chars().take(60).collect::<String>().dimmed()
+            a.source.chars().take(60).collect::<String>().dimmed(),
+            describe(&a.held_since, ending).dimmed()
         );
     }
 
@@ -166,26 +161,9 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
         return Ok(());
     }
 
-    // One timestamp for the whole scan, so every anchor this pass ends carries
-    // the same world-time boundary. Stamping each one as it is written would
-    // scatter a single event across a range of instants for no reason.
-    // The same clock the store writes `recorded_at` with, so the two axes are
-    // rendered identically — these strings are compared lexicographically by
-    // every bi-temporal range scan, and a second format would sort wrong.
-    let now = SystemClock.now_rfc3339();
-    let mut ended = 0usize;
-    for a in &stale {
-        match context.end_anchor_validity(a.edge_id, &now) {
-            // `false` means a previous scan already ended it. Not an error, and
-            // not counted — the date the file disappeared stays the first one
-            // recorded rather than being moved forward by every later run.
-            Ok(true) => ended += 1,
-            Ok(false) => {}
-            Err(e) => return Err(format!("cannot end anchor {}: {e}", a.edge_id)),
-        }
-    }
+    let ended = end_anchors(&context, &stale, &endings)?;
     println!(
-        "\n  {} ended world validity for {ended} anchor(s) at {now}.\n  \
+        "\n  {} ended world validity for {ended} anchor(s).\n  \
          Belief is untouched: `as_of` queries still report them, because they \
          were never wrong.",
         "✓".green()
@@ -222,30 +200,63 @@ fn end_stale_anchors_within_deadline(
         return Ok(0);
     }
 
-    let stale: Vec<StaleAnchor> = anchors
+    let stale: Vec<AnchorView> = anchors
         .into_iter()
         .take_while(|_| Instant::now() < deadline)
         .filter(|a| !workspace_root.join(&a.path).exists())
-        .map(|a| StaleAnchor {
-            edge_id: a.edge_id,
-            path: a.path,
-            source: a.source,
-        })
         .collect();
     if stale.is_empty() {
         return Ok(0);
     }
 
-    let now = SystemClock.now_rfc3339();
+    let endings = date_endings(workspace_root, &stale, deadline);
+    end_anchors(context, &stale, &endings)
+}
+
+/// Ask when each stale anchor's file went away. Git may run until `deadline`.
+///
+/// One clock reading covers the whole pass, so every anchor left to the scan's
+/// own clock carries the same date.
+fn date_endings(workspace_root: &Path, stale: &[AnchorView], deadline: Instant) -> Vec<Ending> {
+    let missing: Vec<(&str, &str)> = stale
+        .iter()
+        .map(|a| (a.path.as_str(), a.held_since.as_str()))
+        .collect();
+    world_time::endings(
+        workspace_root,
+        &missing,
+        &SystemClock.now_rfc3339(),
+        deadline,
+    )
+}
+
+/// Record each ending, and count the anchors this pass ended. An anchor an
+/// earlier pass ended keeps the date it has and is not counted.
+fn end_anchors(
+    context: &ContextStore,
+    stale: &[AnchorView],
+    endings: &[Ending],
+) -> Result<usize, String> {
     let mut ended = 0usize;
-    for a in &stale {
-        match context.end_anchor_validity(a.edge_id, &now) {
-            Ok(true) => ended += 1,
-            Ok(false) => {}
-            Err(e) => return Err(format!("cannot end anchor {}: {e}", a.edge_id)),
+    for (a, ending) in stale.iter().zip(endings) {
+        if context
+            .end_anchor_validity(a.edge_id, &ending.at, ending.basis)
+            .map_err(|e| format!("cannot end anchor {}: {e}", a.edge_id))?
+        {
+            ended += 1;
         }
     }
     Ok(ended)
+}
+
+/// One anchor's span, and how the end of it is known.
+fn describe(held_since: &str, ending: &Ending) -> String {
+    let end = match ending.basis {
+        ValidityEnd::Recorded => format!("deleted {} (from Git)", ending.at),
+        ValidityEnd::NoLaterThan => format!("gone by {} (from its folder)", ending.at),
+        ValidityEnd::Observed => format!("found missing {} (deletion date unknown)", ending.at),
+    };
+    format!("held from {held_since}, {end}")
 }
 
 #[cfg(test)]

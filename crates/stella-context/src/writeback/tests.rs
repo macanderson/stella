@@ -7,7 +7,7 @@
 //! before the file crossed the gate's 1500-line ceiling (#3705).
 
 use super::*;
-use crate::clock::FixedClock;
+use crate::clock::{FixedClock, format_rfc3339};
 use crate::embed::{Embedder, HashEmbedder};
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -363,7 +363,11 @@ async fn an_episode_anchor_ends_world_validity_like_a_memory_anchor() {
     let anchor = store.open_anchors().unwrap().remove(0);
     clock.advance(1_000);
     let gone_at = store.clock().now_rfc3339();
-    assert!(store.end_anchor_validity(anchor.edge_id, &gone_at).unwrap());
+    assert!(
+        store
+            .end_anchor_validity(anchor.edge_id, &gone_at, ValidityEnd::Recorded)
+            .unwrap()
+    );
     assert!(
         store.open_anchors().unwrap().is_empty(),
         "the anchor stopped holding in the world"
@@ -443,7 +447,7 @@ async fn an_anchor_reopens_after_its_file_comes_back() {
     let deleted_at = store.clock().now_rfc3339();
     assert!(
         store
-            .end_anchor_validity(anchor.edge_id, &deleted_at)
+            .end_anchor_validity(anchor.edge_id, &deleted_at, ValidityEnd::Recorded)
             .unwrap()
     );
     assert!(
@@ -461,13 +465,14 @@ async fn an_anchor_reopens_after_its_file_comes_back() {
     assert_eq!(store.open_anchors().unwrap().len(), 1);
 }
 
-/// Re-learning a forgotten memory must revive its mirror node.
-/// `insert_memory` already resurrects the record row (`superseded_at =
-/// NULL` on conflict); a mirror node left tombstoned would keep the
-/// lineage invisible to every candidate reader, so the re-learn would be
-/// a write with no recallable effect.
+/// Learning a forgotten lesson again must not undo the forget.
+///
+/// The miner reads the same history that taught the lesson the first time, so
+/// the text comes back on its own. If the write lifted the suppression, a
+/// person's `stella memory forget` would hold only until the next reflection.
+/// [`ContextStore::restore_node`] is the one thing that lifts it.
 #[tokio::test]
-async fn re_learning_a_forgotten_memory_revives_its_mirror_node() {
+async fn re_learning_a_forgotten_memory_keeps_it_suppressed() {
     let clock = FixedClock::shared(1_000);
     let (_dir, store) = store_at(clock.clone());
     let delta = || {
@@ -487,13 +492,17 @@ async fn re_learning_a_forgotten_memory_revives_its_mirror_node() {
     );
 
     clock.advance(1_000);
-    store.upsert(delta()).await.unwrap();
+    let receipt = store.upsert(delta()).await.unwrap();
     assert!(
-        store.node_by_public_id(&node.public_id).unwrap().is_some(),
-        "re-learning must lift the mirror node's tombstone"
+        store.node_by_public_id(&node.public_id).unwrap().is_none(),
+        "writing the text again must leave the suppression in place"
+    );
+    assert_eq!(
+        receipt.suppressed_memory_node_ids,
+        [node.public_id.clone()],
+        "and the receipt says the memory it wrote is not recallable"
     );
 
-    // And recall actually serves it again — the whole point of the write.
     let q = contextgraph_types::ContextQuery {
         goal: "what is the build system".into(),
         query_text: Some("the build system is bazel, not make".into()),
@@ -505,16 +514,40 @@ async fn re_learning_a_forgotten_memory_revives_its_mirror_node() {
         as_of: None,
         representation_preferences: vec![],
     };
-    let result = store.recall(&q).await.unwrap();
-    assert!(
-        result.frames.iter().any(|f| f.id == node.public_id),
-        "a re-learned memory must be recallable, got {:?}",
-        result
-            .frames
-            .iter()
-            .map(|f| f.id.as_str())
-            .collect::<Vec<_>>()
-    );
+    let served = async || {
+        let result = store.recall(&q).await.unwrap();
+        result.frames.iter().any(|f| f.id == node.public_id)
+    };
+    assert!(!served().await, "recall must not serve a forgotten memory");
+
+    // A person's restore is what brings it back.
+    assert!(store.restore_node(&node.public_id).unwrap());
+    assert!(served().await, "a restored memory is recallable again");
+}
+
+/// An edit of a live memory back to words it once had is not a forget, and must
+/// stay live: the revision is revived, and there is no tombstone to respect.
+#[tokio::test]
+async fn editing_a_live_memory_back_to_old_text_keeps_it_live() {
+    let clock = FixedClock::shared(1_000);
+    let (_dir, store) = store_at(clock.clone());
+    let write = |text: &str| MemoryInput::reflection(text, Vec::<String>::new());
+    store
+        .upsert(ContextDelta::new().with_memory(write("use make")))
+        .await
+        .unwrap();
+    let node = store.memory_nodes().unwrap().remove(0);
+    let lineage = store.memory_lineage(&node.public_id).unwrap().unwrap();
+    for text in ["use bazel", "use make"] {
+        clock.advance(1_000);
+        let receipt = store
+            .upsert(ContextDelta::new().with_memory(write(text).revises(&lineage)))
+            .await
+            .unwrap();
+        assert!(receipt.suppressed_memory_node_ids.is_empty());
+    }
+    let live = store.node_by_public_id(&node.public_id).unwrap().unwrap();
+    assert_eq!(live.content, "use make");
 }
 
 /// Ending an anchor twice must not move the date the file disappeared.
@@ -535,12 +568,18 @@ async fn ending_an_anchor_twice_keeps_the_first_date() {
 
     clock.advance(1_000);
     let first = store.clock().now_rfc3339();
-    assert!(store.end_anchor_validity(anchor.edge_id, &first).unwrap());
+    assert!(
+        store
+            .end_anchor_validity(anchor.edge_id, &first, ValidityEnd::Recorded)
+            .unwrap()
+    );
 
     clock.advance(10_000);
     let later = store.clock().now_rfc3339();
     assert!(
-        !store.end_anchor_validity(anchor.edge_id, &later).unwrap(),
+        !store
+            .end_anchor_validity(anchor.edge_id, &later, ValidityEnd::Recorded)
+            .unwrap(),
         "a second scan reports no change rather than re-dating the deletion"
     );
 }
@@ -800,3 +839,6 @@ async fn a_blank_record_is_named_before_anything_is_written() {
         .unwrap();
     assert_eq!(store.node_count().unwrap(), 1);
 }
+
+mod taxonomy;
+mod world_time;

@@ -87,6 +87,7 @@ stella memory validate --end-stale
 
 - The memory is **not retracted**. It wasn't wrong; the file just went away. `as_of` queries still return it, and `stella memory list` still shows it.
 - Only the edge's current validity ends. Live recall stops using that edge, but a question like "what was true last March" still gets answered correctly.
+- The end date is when the file went away, not when you ran the command. stella uses the commit that deleted the file. If Git has no such commit, it uses the last time the file's folder changed, which means the file was gone by then. If neither helps, it uses the time of the check. The output says which one it used.
 - Running it twice is safe. The second run reports no change instead of moving the date the file disappeared.
 
 <Callout type="info">
@@ -94,6 +95,12 @@ stella only writes an anchor for a file that exists when the lesson is learned. 
 matches more than one file, like `mod.rs`, stella skips it instead of guessing. A wrong edge would
 teach the graph something false. A missing edge just costs a little accuracy later.
 </Callout>
+
+## Commands only you can run
+
+An agent can't run `promote`, `forget`, `edit`, `restore`, `retire` or `reaffirm`. Each one records a
+decision that a person made. If an agent tries one in its shell, stella refuses and asks the agent to
+give you the command instead. `list`, `validate` and `forgotten` stay open to agents.
 
 ## Retiring and forgetting
 
@@ -106,8 +113,8 @@ These are two different tools for two different situations. Picking the wrong on
   </SpecCard>
   <SpecCard title="forget: it was wrong">
     The memory should never come back. This writes a **tombstone**, which also stops the
-    reflection loop from learning a reworded version of the same thing later. Undo this with
-    `restore`.
+    reflection loop from learning a reworded version of the same thing later. If the same text is
+    written again, it stays hidden. Undo this with `restore`.
   </SpecCard>
 </CardGrid>
 

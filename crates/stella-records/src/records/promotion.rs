@@ -53,6 +53,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::identity::IdentityBasis;
+
 /// The governance mode a repository's context records operate under
 /// (`docs/spec/adaptive-context/context-pr.md` §5). Stored in `.stella/rules/governance.toml` so
 /// the mode itself is repository-visible and reviewed.
@@ -150,6 +152,10 @@ pub struct PromotionEvent {
     /// Who granted it. In regulated mode this is a real identity, not a
     /// local username.
     pub approver: String,
+    /// What `approver` rests on. Absent on a line written before this was
+    /// recorded, and omitted then, so those lines keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_basis: Option<IdentityBasis>,
     /// The record's author identity at promotion time, when it could be
     /// established — what proposer/approver separation checks against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -373,6 +379,21 @@ pub fn retired_lineages(events: &[PromotionEvent]) -> BTreeSet<String> {
 mod tests {
     use super::*;
 
+    /// A ledger can hold lines from before the basis was recorded and lines
+    /// from after, and its hash chain has to verify across both.
+    #[test]
+    fn a_ledger_with_and_without_a_basis_verifies() {
+        let old = next_line("", event("ctx.a", "blocking", "lead@example.test")).unwrap();
+        assert!(!old.contains("approver_basis"), "{old}");
+        let mut granted = event("ctx.b", "blocking", "lead@example.test");
+        granted.approver_basis = Some(IdentityBasis::Stated);
+        let new = next_line(&old, granted).unwrap();
+        assert!(new.contains(r#""approver_basis":"stated""#), "{new}");
+        let events = parse_and_verify(&format!("{old}\n{new}\n")).unwrap();
+        assert_eq!(events[0].approver_basis, None);
+        assert_eq!(events[1].approver_basis, Some(IdentityBasis::Stated));
+    }
+
     fn event(lineage: &str, to: &str, approver: &str) -> PromotionEvent {
         PromotionEvent {
             seq: 0,
@@ -387,6 +408,7 @@ mod tests {
             .into(),
             to: to.into(),
             approver: approver.into(),
+            approver_basis: None,
             proposer: Some("author@example.test".into()),
             reason: "measured advisory precision over 30 days".into(),
             mode: "regulated".into(),
@@ -470,6 +492,7 @@ mod tests {
             from: "active".into(),
             to: "archived".into(),
             approver: "lead@example.test".into(),
+            approver_basis: None,
             proposer: None,
             reason: "the source no longer asserts it".into(),
             mode: "regulated".into(),

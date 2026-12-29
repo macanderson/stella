@@ -272,12 +272,11 @@ pub(crate) fn upsert_node(
         // a lesson rewritten under a corrected kind must land in the band its
         // new kind asks for, not keep the one its first write happened to pick.
         //
-        // `superseded_at = NULL` on touch is what makes re-learning a
-        // forgotten memory mean something: `insert_memory` already revives the
-        // record row the same way, and a mirror node left tombstoned would
-        // keep the lineage invisible to every candidate reader — a write with
-        // no recallable effect. Writing a node IS the claim that it holds now,
-        // so the tombstone lifts exactly as [`restore_node`] would lift it.
+        // `superseded_at` is left alone. A person who forgets a memory has made
+        // a decision, and the text coming back does not undo it: the miner
+        // re-derives a forgotten lesson from the same history that taught it
+        // the first time. So a write refreshes the row and the tombstone
+        // stands. [`restore_node`] is the one thing that lifts it.
         "INSERT INTO node (public_id, kind, display_name, content, content_hash, uri, properties, recorded_at, recall_tier)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(public_id) DO UPDATE SET
@@ -286,8 +285,7 @@ pub(crate) fn upsert_node(
              content_hash  = excluded.content_hash,
              uri           = excluded.uri,
              properties    = excluded.properties,
-             recall_tier   = excluded.recall_tier,
-             superseded_at = NULL
+             recall_tier   = excluded.recall_tier
          RETURNING id",
         params![
             node.public_id(),
@@ -327,14 +325,26 @@ pub(crate) fn map_node_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NodeRow>
 }
 
 /// Live node ids whose uri matches one of `uris` (anchor resolution).
+///
+/// An anchor with no scheme is a workspace-relative path, which is how a goal
+/// names a file and what the CLI sends. The file's node is stored under
+/// `file://<path>`, so the lookup tries that spelling too. Matching only the
+/// literal string meant a named file never resolved, and the anchor channels
+/// were silent in every real session.
 pub(crate) fn node_ids_for_uris(
     conn: &Connection,
     uris: &[String],
 ) -> Result<Vec<i64>, ContextError> {
     let mut out = Vec::new();
-    let mut stmt = conn.prepare("SELECT id FROM node WHERE uri = ?1 AND superseded_at IS NULL")?;
+    let mut stmt =
+        conn.prepare("SELECT id FROM node WHERE uri IN (?1, ?2) AND superseded_at IS NULL")?;
     for uri in uris {
-        let ids = stmt.query_map(params![uri], |r| r.get::<_, i64>(0))?;
+        let file_uri = if uri.contains("://") {
+            uri.clone()
+        } else {
+            format!("file://{uri}")
+        };
+        let ids = stmt.query_map(params![uri, file_uri], |r| r.get::<_, i64>(0))?;
         for id in ids {
             out.push(id?);
         }
@@ -382,7 +392,8 @@ pub(crate) fn supersede_node(
 }
 
 /// Lift a node's supersession, making it a candidate again. The exact inverse
-/// of [`supersede_node`]; returns whether anything was lifted.
+/// of [`supersede_node`], and the only thing that lifts one: [`upsert_node`]
+/// leaves a tombstone where it finds it. Returns whether anything was lifted.
 ///
 /// Resolves by `public_id` without a liveness filter — a
 /// superseded node is invisible to every other reader, so a restore that went
@@ -393,6 +404,19 @@ pub(crate) fn restore_node(conn: &Connection, public_id: &str) -> Result<bool, C
         params![public_id],
     )?;
     Ok(changed > 0)
+}
+
+/// Whether this node carries a tombstone. The write path asks it of a memory it
+/// has just written, so the receipt can say the write is not recallable.
+pub(crate) fn node_is_superseded(conn: &Connection, id: i64) -> Result<bool, ContextError> {
+    let superseded = conn
+        .query_row(
+            "SELECT superseded_at IS NOT NULL FROM node WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(superseded.unwrap_or(false))
 }
 
 /// Whether a node exists at all under this id, superseded or not — the lookup

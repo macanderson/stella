@@ -219,7 +219,8 @@ makes that review possible.
 Changes a record's enforcement level with accountability. Every change, from `advisory`
 to `blocking` and back, is added as a permanent, tamper-evident entry to a
 log visible in the repository (`.stella/rules/promotions.jsonl`), naming the
-approver (defaults to `git config user.email`, override with `--approver`),
+approver (defaults to `git config user.email`, override with `--approver`), where that
+name came from,
 the record's author when known, the stated reason, and the policy version the
 change creates. This log, not a private approval on one machine, is what activates
 a repository record's enforcement, so the permission travels with the repository and is
@@ -238,7 +239,19 @@ and reason. Changing the mode always asks for confirmation first (`--yes` skips 
 prompt); personal records stay private through the change. In
 regulated mode with `--separation`, the person who wrote a record
 cannot approve its own enforcement permission, and if the author can't be
-identified, the request is denied.
+identified, the request is denied. Your account name, your `USER` variable and your Git
+email all count as you. Stella can't check a name given with `--approver`, so the log marks
+it as `stated`.
+
+## Commands only you can run
+
+An agent can't run `keep`, `edit`, `amend`, `ignore`, `promote` or `govern`. Each one records a
+decision that a person made. If an agent tries one in its shell, stella refuses and asks the agent
+to give you the command instead. `review`, `list`, `validate`, `explain` and `propose` stay open to
+agents.
+
+This stops an agent from deciding by running a command. It is not a sandbox: an agent that can
+edit files can still edit the files in `.stella/rules/`. Review those changes in the pull request.
 
 ## Two separate systems
 

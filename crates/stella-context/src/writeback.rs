@@ -15,22 +15,19 @@ use sha2::{Digest, Sha256};
 use crate::error::ContextError;
 use crate::retrieval::RecallTier;
 use crate::store::{
-    ContextStore, NodeInput, NodeKind, close_edge, edges_as_of, embedding_exists,
-    end_world_validity, insert_edge, insert_episode, insert_memory, node_by_id, open_anchors,
-    sha256_hex, store_embedding, tag_edge_domains, tag_node_domains, to_hex, upsert_domain,
-    upsert_node,
+    ContextStore, NodeInput, NodeKind, close_edge, edges_as_of, embedding_exists, insert_edge,
+    insert_episode, insert_memory, node_by_id, node_is_superseded, sha256_hex, store_embedding,
+    tag_edge_domains, tag_node_domains, to_hex, upsert_domain, upsert_node,
 };
 use crate::warm;
 
-/// `edge.rel` for a record-to-file anchor: *this record is about that file*.
-/// Minted from memories (the files a lesson is about) and from episodes (the
-/// files a turn touched, #5338).
-///
-/// One string, exported, because three planes have to agree on it — the write
-/// side in [`ContextStore::upsert`], the staleness scan that ends its world
-/// validity, and any future recall that traverses it. A literal repeated in
-/// three crates is a rename away from anchors that silently stop matching.
-pub const ANCHOR_REL: &str = "observed_in";
+mod anchors;
+mod taxonomy;
+
+pub use anchors::{ANCHOR_REL, AnchorView, MemoryAnchor, ValidityEnd};
+pub use taxonomy::{OWNED_BY_REL, TaxonomyDomain, TaxonomySnapshot};
+
+use anchors::anchor_to_files;
 
 /// How an episode turned out. Stored as its `as_str` form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,23 +326,23 @@ pub struct MemoryInput {
     /// lifecycle writes process notes as [`RecallTier::Deferred`] so a durable
     /// fact about the codebase is not evicted by commentary about the turn.
     pub recall_tier: RecallTier,
-    /// Workspace-relative paths of the files this memory is *about*.
+    /// The files this memory is *about*.
     ///
     /// Each becomes an `observed_in` edge from the memory's mirror node to a
     /// [`NodeKind::File`] node, which is what turns *"what does the agent know
     /// about `registry.py`"* into an edge traversal rather than an embedding
     /// guess.
     ///
-    /// The edges are written with an open `valid_from`/`valid_to`: we do not
-    /// claim to know when the memory *started* being about the file, only that
-    /// it is now. When the file is deleted, the staleness scan ends the world
-    /// validity — the belief is never retracted, because it was not wrong (see
+    /// Each anchor carries the world time it is known to have held since, when
+    /// the caller can date the file ([`MemoryAnchor::held_since`]). When the
+    /// file is deleted, the staleness scan ends the world validity — the belief
+    /// is never retracted, because it was not wrong (see
     /// `store::edge::end_world_validity`).
     ///
     /// Anchors are a claim about the *subject* of the memory, not a log of what
     /// the turn happened to touch. A turn edits a dozen files; the lesson is
     /// usually about one.
-    pub anchors: Vec<String>,
+    pub anchors: Vec<MemoryAnchor>,
 }
 
 impl MemoryInput {
@@ -370,7 +367,7 @@ impl MemoryInput {
     pub fn with_anchors<I, S>(mut self, anchors: I) -> Self
     where
         I: IntoIterator<Item = S>,
-        S: Into<String>,
+        S: Into<MemoryAnchor>,
     {
         self.anchors = anchors.into_iter().map(Into::into).collect();
         self
@@ -497,6 +494,9 @@ pub struct ContextDelta {
     pub memories: Vec<MemoryInput>,
     /// Fact assertions with bi-temporal supersession.
     pub facts: Vec<FactAssertion>,
+    /// The workspace's whole taxonomy, when this delta restates it. `None`
+    /// leaves the stored one alone; an empty snapshot says no path has an owner.
+    pub taxonomy: Option<TaxonomySnapshot>,
 }
 
 impl ContextDelta {
@@ -571,6 +571,12 @@ pub struct UpsertReceipt {
     /// One entry per written memory, so it pairs positionally with
     /// [`ContextDelta::memories`].
     pub memory_node_ids: Vec<String>,
+    /// The ids in [`Self::memory_node_ids`] that a person has forgotten.
+    ///
+    /// The write landed and the memory stays suppressed: recall will not offer
+    /// it until [`ContextStore::restore_node`] lifts the suppression. A caller
+    /// that tells a person what it remembered must leave these out.
+    pub suppressed_memory_node_ids: Vec<String>,
     /// Fact edges inserted. Re-asserting a `(subject, predicate, object)` that
     /// is already believed inserts nothing and is not counted.
     pub facts_asserted: usize,
@@ -579,6 +585,10 @@ pub struct UpsertReceipt {
     /// (#617). They are closed and linked with `SUPERSEDES`, never deleted
     /// (`L-C3`).
     pub facts_superseded: usize,
+    /// Beliefs closed because a [`TaxonomySnapshot`] left them out.
+    /// Nothing replaced these, so they are counted apart from
+    /// [`Self::facts_superseded`].
+    pub facts_retracted: usize,
     /// Vectors the embedder produced this batch — content with no vector yet
     /// under the active fingerprint.
     pub embeddings_computed: usize,
@@ -594,24 +604,6 @@ pub struct UpsertReceipt {
     /// the staleness scan *is* re-opened, because a file that came back is a
     /// new fact about the world rather than a duplicate of the old one.
     pub anchors_written: usize,
-}
-
-/// An open record→file anchor, as the staleness scan sees it. The source is a
-/// memory or an episode; the scan treats both the same, because the question
-/// it asks — is this file still here — does not depend on which.
-#[derive(Debug, Clone)]
-pub struct AnchorView {
-    /// Edge rowid — pass to [`ContextStore::end_anchor_validity`].
-    pub edge_id: i64,
-    /// The anchored node's full uri, e.g. `file://stella-cli/src/agent.rs`.
-    pub uri: String,
-    /// The uri with its `file://` scheme stripped: the workspace-relative path
-    /// to test for existence. Anchors are written relative (matching
-    /// `record_taxonomy`), so this joins onto the workspace root directly.
-    pub path: String,
-    /// The anchoring record's text — a memory's content or an episode's
-    /// summary — so a report can name what goes stale.
-    pub source: String,
 }
 
 /// A fact resolved to human labels for point-in-time queries (`L-C4`: cite by
@@ -632,6 +624,13 @@ pub struct FactView {
     /// believed. A `facts_as_of(Some(t))` view can show a belief that is
     /// superseded now but was live at `t`.
     pub superseded_at: Option<String>,
+    /// World time the fact is known to have held since, or `None` when nothing
+    /// dates its start.
+    pub valid_from: Option<String>,
+    /// World time the fact stopped holding, or `None` while it still holds.
+    pub valid_to: Option<String>,
+    /// What [`Self::valid_to`] rests on. Set on an anchor a scan ended.
+    pub valid_to_basis: Option<ValidityEnd>,
 }
 
 /// Truncate a summary into a node label without splitting a UTF-8 char.
@@ -690,7 +689,10 @@ fn unwritable_record(delta: &ContextDelta) -> Option<String> {
     }) {
         return Some("a fact whose subject or object has a blank display name".into());
     }
-    None
+    delta
+        .taxonomy
+        .as_ref()
+        .and_then(TaxonomySnapshot::unwritable)
 }
 
 impl ContextStore {
@@ -872,8 +874,11 @@ impl ContextStore {
             receipt.nodes_upserted += 1;
             receipt.episodes_written += 1;
             // The files this turn touched, as edges rather than only as the
-            // JSON column written above (#5338).
-            anchor_to_files(&tx, id, &ep.files_touched, &ep.domains, now, &mut receipt)?;
+            // JSON column written above. The turn was working on them
+            // from its start, so that is when each one is known to have held.
+            let held_since = Some(ep.started_at.as_str());
+            let files = ep.files_touched.iter().map(|f| (f.as_str(), held_since));
+            anchor_to_files(&tx, id, files, now, &mut receipt)?;
         }
 
         for memory in &delta.memories {
@@ -891,13 +896,20 @@ impl ContextStore {
             receipt.nodes_upserted += 1;
             receipt.memories_written += 1;
             receipt.memory_node_ids.push(node.public_id());
+            if node_is_superseded(&tx, id)? {
+                receipt.suppressed_memory_node_ids.push(node.public_id());
+            }
 
             // Anchor the memory to the files it is about. Written here rather
             // than left to the caller as a `FactAssertion` because the mirror
             // node's identity is minted in this loop — a caller would have to
             // reconstruct `memory://{lineage}` by hand and would silently
             // anchor to nothing the day that spelling changed.
-            anchor_to_files(&tx, id, &memory.anchors, &memory.domains, now, &mut receipt)?;
+            let files = memory
+                .anchors
+                .iter()
+                .map(|a| (a.path.as_str(), a.held_since.as_deref()));
+            anchor_to_files(&tx, id, files, now, &mut receipt)?;
         }
 
         for fact in &delta.facts {
@@ -909,45 +921,16 @@ impl ContextStore {
             apply_fact(&tx, fact, src, dst, now, &mut receipt)?;
         }
 
+        if let Some(snapshot) = &delta.taxonomy {
+            taxonomy::apply(&tx, snapshot, now, &mut receipt)?;
+        }
+
         for (hash, vector) in &new_vectors {
             store_embedding(&tx, hash, fingerprint, vector, now)?;
         }
 
         tx.commit()?;
         Ok(UpsertAttempt::Committed(receipt))
-    }
-
-    /// Every record→file anchor still believed and still holding in the world.
-    ///
-    /// This is a *reader*, not a scan. The store knows which
-    /// anchors are open; it does not know which files exist, and it must not
-    /// learn — a workspace walk in here would put filesystem policy behind the
-    /// database's back and make the store untestable without a real tree. The
-    /// caller pairs this with [`ContextStore::end_anchor_validity`].
-    pub fn open_anchors(&self) -> Result<Vec<AnchorView>, ContextError> {
-        let conn = self.conn();
-        Ok(open_anchors(&conn, ANCHOR_REL)?
-            .into_iter()
-            .map(|a| AnchorView {
-                edge_id: a.edge_id,
-                path: a.uri.strip_prefix("file://").unwrap_or(&a.uri).to_string(),
-                uri: a.uri,
-                source: a.source,
-            })
-            .collect())
-    }
-
-    /// Record that an anchor stopped holding in the world at `valid_to`.
-    ///
-    /// Ends world validity only: the memory is not retracted and `as_of`
-    /// queries still report the anchor as believed, because it was never wrong
-    /// — the file simply went away. Returns `false` if the anchor had already
-    /// been ended, so a second scan cannot move the date the file disappeared.
-    ///
-    /// See `store::edge::end_world_validity` for why this is not `close_edge`.
-    pub fn end_anchor_validity(&self, edge_id: i64, valid_to: &str) -> Result<bool, ContextError> {
-        let conn = self.conn();
-        end_world_validity(&conn, edge_id, valid_to)
     }
 
     /// Fact edges as believed at a transaction-time instant, resolved to human
@@ -970,6 +953,9 @@ impl ContextStore {
                 object,
                 recorded_at: edge.recorded_at,
                 superseded_at: edge.superseded_at,
+                valid_from: edge.valid_from,
+                valid_to: edge.valid_to,
+                valid_to_basis: edge.valid_to_basis.as_deref().and_then(ValidityEnd::parse),
             });
         }
         Ok(out)
@@ -1106,80 +1092,6 @@ fn live_triple_exists(
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM edge
          WHERE src_id = ?1 AND rel = ?2 AND dst_id = ?3 AND superseded_at IS NULL",
-        rusqlite::params![src, rel, dst],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
-}
-
-/// Mint an [`ANCHOR_REL`] edge from `src` to every path in `paths`, upserting
-/// the file node each one needs.
-///
-/// One helper for both record kinds rather than a copy in each loop. A memory
-/// and an episode make the *same* claim about a file — this record is about
-/// that file — and the discipline it has to keep is the subtle half: the
-/// bi-temporal duplicate check below, and `valid_from: None`. Two copies of
-/// that would be two chances to get it wrong, and the divergence would be
-/// invisible until a scan reported one kind of anchor and not the other.
-fn anchor_to_files(
-    tx: &rusqlite::Transaction<'_>,
-    src: i64,
-    paths: &[String],
-    domains: &[String],
-    now: &str,
-    receipt: &mut UpsertReceipt,
-) -> Result<(), ContextError> {
-    for path in paths {
-        let file = NodeInput::new(NodeKind::File, path.as_str())
-            .with_uri(format!("file://{path}"))
-            .with_domains(domains.to_vec());
-        let dst = upsert_node(tx, &file, now)?;
-        receipt.domain_tags_added += tag_node_domains(tx, dst, &file.domains, now)?;
-        receipt.nodes_upserted += 1;
-        // Open on BOTH axes, not merely un-superseded: an anchor whose file
-        // was deleted has `valid_to` set and `superseded_at` null, and
-        // re-asserting it after the file comes back must open a new interval
-        // rather than be swallowed as a duplicate. `live_triple_exists` checks
-        // belief only, which is right for `apply_fact` and wrong here.
-        if !open_anchor_exists(tx, src, ANCHOR_REL, dst)? {
-            insert_edge(
-                tx,
-                ANCHOR_REL,
-                src,
-                dst,
-                1.0,
-                &serde_json::json!({}),
-                // No `valid_from`: we know the record is about this file now,
-                // not when that started being true. NULL is "unbounded in the
-                // past", which is the honest claim.
-                None,
-                None,
-                now,
-                None,
-            )?;
-            receipt.anchors_written += 1;
-        }
-    }
-    Ok(())
-}
-
-/// Does an anchor exist that is open on **both** time axes?
-///
-/// The belief-only test ([`live_triple_exists`]) is the right idempotence check
-/// for [`apply_fact`], where ending world validity is not a thing that happens.
-/// It is the wrong one for anchors: the staleness scan sets `valid_to` and
-/// deliberately leaves `superseded_at` null, so a deleted-then-restored file
-/// would look "live" forever and never regain an anchor.
-fn open_anchor_exists(
-    conn: &rusqlite::Connection,
-    src: i64,
-    rel: &str,
-    dst: i64,
-) -> Result<bool, ContextError> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM edge
-         WHERE src_id = ?1 AND rel = ?2 AND dst_id = ?3
-           AND superseded_at IS NULL AND valid_to IS NULL",
         rusqlite::params![src, rel, dst],
         |r| r.get(0),
     )?;

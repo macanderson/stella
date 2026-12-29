@@ -22,6 +22,7 @@
 
 mod accounted_call;
 mod agent;
+mod agent_child;
 mod agents_installed;
 // #2676: the interactive approval responder behind `RequireApproval` gates.
 mod approval;
@@ -70,6 +71,7 @@ mod fleet_spend;
 mod fleet_verbs;
 mod fleet_warmth;
 mod forge_install;
+mod identity;
 mod ingest_cmd;
 mod inspect;
 mod interactive;
@@ -567,6 +569,8 @@ fn run(cli: Cli, loaded_env: &env_files::Loaded) -> Result<(), failure::CliFailu
             .build()
             .map_err(|e| format!("failed to start runtime: {e}"))
     };
+
+    agent_child::refuse_person_decision(cli.command.as_ref())?;
 
     // Models and Version don't need a configured provider/key.
     match &cli.command {

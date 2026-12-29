@@ -205,11 +205,11 @@ fn record_retirement(root: &Path, rel: &str, claim: &PublishedClaim) -> Result<(
     // Retirement clears any blocking grant the lineage holds, so the
     // separation gate runs first (#5328) — same rule as `context keep`'s
     // supersession path.
-    let approver = crate::context_cmd::actor();
+    let approver = crate::identity::account();
     let proposer = crate::context_records::separation_checked_proposer(
         root,
         &claim.lineage_id,
-        &approver,
+        &approver.name,
         "retiring it via `stella ingest --refresh`",
     )?;
     crate::context_records::append_promotion(
@@ -221,7 +221,8 @@ fn record_retirement(root: &Path, rel: &str, claim: &PublishedClaim) -> Result<(
             lineage_id: claim.lineage_id.clone(),
             from: "active".to_string(),
             to: "archived".to_string(),
-            approver,
+            approver: approver.name,
+            approver_basis: Some(approver.basis),
             proposer,
             reason: format!(
                 "retired by `stella ingest --refresh {rel}`: the source no longer asserts \

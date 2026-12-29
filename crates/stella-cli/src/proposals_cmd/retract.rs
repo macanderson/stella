@@ -231,11 +231,11 @@ fn record_retraction(workspace_root: &Path, lineage_id: &str, reason: &str) -> R
     // Retirement clears any blocking grant the lineage holds, so the
     // separation gate runs first (#5328) — same rule as `context keep`'s
     // supersession path.
-    let approver = crate::context_cmd::actor();
+    let approver = crate::identity::account();
     let proposer = crate::context_records::separation_checked_proposer(
         workspace_root,
         lineage_id,
-        &approver,
+        &approver.name,
         "retracting it via `stella proposals retract`",
     )?;
     crate::context_records::append_promotion(
@@ -247,7 +247,8 @@ fn record_retraction(workspace_root: &Path, lineage_id: &str, reason: &str) -> R
             lineage_id: lineage_id.to_string(),
             from: RecordStatus::Active.as_str().to_string(),
             to: RecordStatus::Retracted.as_str().to_string(),
-            approver,
+            approver: approver.name,
+            approver_basis: Some(approver.basis),
             proposer,
             reason: format!("retracted by `stella proposals retract`: {}", reason.trim()),
             mode: governance.mode.as_str().to_string(),

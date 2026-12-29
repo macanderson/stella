@@ -415,7 +415,8 @@ fn decide_in(
 ) -> Result<Option<RulePublication>, String> {
     let proposal = resolve_proposal(store, candidate_id)?;
 
-    // `PromotionActor::User` because a person typed this command. That is also
+    // `PromotionActor::User` because this command refuses to run for an agent
+    // (`crate::agent_child`), so a person decided. That is also
     // the only actor permitted to grant blocking enforcement — and this path
     // never asks for it, so an inferred record cannot reach blocking here even
     // by mistake.

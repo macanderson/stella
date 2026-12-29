@@ -952,6 +952,45 @@ fn separation_refuses_the_authors_own_grant() {
     );
 }
 
+/// Keeping a record writes the account name and approving it defaults to the
+/// Git email. One person holding both names is still the author, so the
+/// default approver is refused.
+#[test]
+fn separation_sees_one_person_behind_the_account_and_the_git_email() {
+    let root = tempfile::tempdir().unwrap();
+    let lineage = "ctx.acme.web.no-force-push";
+    write_guarded_project_record(root.path(), lineage);
+    let account = crate::identity::account();
+    let event = stella_records::records::decision::DecisionEvent::keep(
+        "no-force-push-1234abcd",
+        lineage,
+        account.name,
+        "2026-08-01T00:00:00Z",
+        format!("{RULES_DIR}/{lineage}.toml"),
+    )
+    .with_actor_basis(account.basis);
+    crate::context_records::append_decision(root.path(), &event).unwrap();
+    crate::context_records::write_governance(
+        root.path(),
+        &stella_records::records::promotion::Governance {
+            mode: stella_records::records::promotion::GovernanceMode::Regulated,
+            separation: true,
+        },
+    )
+    .unwrap();
+
+    let refused = govern::run_promote(root.path(), lineage, "blocking", "mine", None).unwrap_err();
+    assert!(
+        refused.contains("cannot approve its own enforcement"),
+        "got: {refused}"
+    );
+    assert!(
+        crate::context_records::read_promotions(root.path())
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// #5328 door 1: a governance file that is PRESENT but broken fails closed.
 /// It used to parse-or-default, so a one-character corruption silently
 /// switched a regulated repository to solo — turning off validate's

@@ -49,6 +49,8 @@ use stella_records::ingest::record::SharingScope;
 use stella_records::ingest::refresh::same_statement;
 use stella_records::records::{Decision, DecisionEvent, decision};
 
+use crate::identity;
+
 use super::{FoundProposal, read_proposals, resolve_candidate, verdict_label};
 use crate::context_records::{
     append_decision, now_rfc3339, publication_path, read_decisions, replace_record, write_record,
@@ -436,11 +438,11 @@ pub fn run_keep(
             // any blocking grant the lineage holds, so under separation the
             // author cannot disarm their own enforced record alone.
             let governance = crate::context_records::read_governance(root)?;
-            let approver = actor();
+            let approver = identity::account();
             let proposer = crate::context_records::separation_checked_proposer(
                 root,
                 &record.lineage_id,
-                &approver,
+                &approver.name,
                 "superseding it via `stella context keep`",
             )?;
             crate::context_records::append_promotion(
@@ -452,7 +454,8 @@ pub fn run_keep(
                     lineage_id: record.lineage_id.clone(),
                     from: "active".to_string(),
                     to: "superseded".to_string(),
-                    approver,
+                    approver: approver.name,
+                    approver_basis: Some(approver.basis),
                     proposer,
                     reason: format!(
                         "{old_id} superseded by {} via `stella context keep`",
@@ -479,13 +482,15 @@ pub fn run_keep(
         .strip_prefix(root)
         .map(|rel| rel.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| path.display().to_string());
+    let actor = identity::account();
     let mut event = DecisionEvent::keep(
         proposal.candidate_id.clone(),
         record.lineage_id.clone(),
-        actor(),
+        actor.name,
         now_rfc3339(),
         recorded_path,
-    );
+    )
+    .with_actor_basis(actor.basis);
     event.decision = decision_kind;
     event.approved_blocking = enforce;
     if let Some(old_id) = &superseded {
@@ -560,14 +565,16 @@ pub fn run_ignore(
         ));
     }
 
+    let actor = identity::account();
     let event = DecisionEvent::ignore(
         proposal.candidate_id.clone(),
         proposal.record.lineage_id.clone(),
-        actor(),
+        actor.name,
         now_rfc3339(),
         reason.clone(),
         cooldown,
-    );
+    )
+    .with_actor_basis(actor.basis);
     append_decision(root, &event)?;
 
     println!("\n  {}  {}", "declined".yellow(), proposal.candidate_id);
@@ -590,13 +597,4 @@ pub fn run_ignore(
         );
     }
     Ok(())
-}
-
-/// Write one record as a published context file.
-/// Who is deciding. A local username is enough for solo mode; team mode carries a
-/// real identity through Git authorship instead.
-pub(crate) fn actor() -> String {
-    std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_else(|_| "local".to_string())
 }
