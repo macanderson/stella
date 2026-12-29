@@ -782,7 +782,11 @@ mod stall {
         );
 
         assert!(outcome.is_none(), "a stalled turn is steered, never killed");
-        assert_eq!(messages.len(), 4, "one result, then one steer: {messages:?}");
+        assert_eq!(
+            messages.len(),
+            4,
+            "one result, then one steer: {messages:?}"
+        );
         assert_eq!(messages[2].tool_results[0].call_id, "c1");
         assert!(messages[3].content.starts_with(STALL_STEER_PREFIX));
         let order: Vec<&str> = std::iter::from_fn(|| rx.try_recv().ok())

@@ -221,7 +221,11 @@ async fn a_steer_that_answers_an_open_call_lets_a_due_notice_through() {
     assert_tool_pairing(&messages);
     let closing = &messages[opened + 2];
     assert_eq!(closing.role, MessageRole::Tool, "{messages:?}");
-    assert_eq!(closing.tool_results.len(), 1, "only the open call: {closing:?}");
+    assert_eq!(
+        closing.tool_results.len(),
+        1,
+        "only the open call: {closing:?}"
+    );
     assert_eq!(messages[opened + 3].content, "check the tests");
     assert!(
         messages[opened + 4]
