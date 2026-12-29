@@ -20,23 +20,6 @@ use crate::step::{StepOutcome, TurnState};
 
 use super::{AbortKind, SOFT_STOP_REASON, SOFT_STOP_TOOL_RESULT, loop_evidence};
 
-/// The `ToolOutput::Error` that closes a `tool_use` caller-supplied history
-/// left open when a steer or a re-query block has to follow it — the same
-/// repair as `SOFT_STOP_TOOL_RESULT`, on a turn that carries on.
-const SUPERSEDED_TOOL_RESULT: &str =
-    "not executed — a new message arrived before the call was answered";
-
-/// Close an open call at the tail before a user message goes behind it. A
-/// provider rejects a result that is not the message right after its call.
-///
-/// Holding the message back would lose it: a drained steer lives nowhere but
-/// here, and a soft stop on this step ends the turn before a later drain.
-fn answer_open_tail(state: &mut TurnState, events: &EventSender) {
-    if crate::step::tail_awaits_a_result(&state.messages) {
-        crate::step::close_open_tool_calls(&mut state.messages, SUPERSEDED_TOOL_RESULT, events);
-    }
-}
-
 /// Steering rides the same safe boundary as the pause gate: queued user
 /// messages land BEFORE compaction (so the pass sees them) and before the
 /// model call (so it answers them this step). Returns the aborting outcome
@@ -51,7 +34,7 @@ pub(super) async fn consult_hosts(
         for text in steering.drain_steering() {
             // Before the event as well as the push, so a transcript rebuilt
             // from events has the same order as `messages`.
-            answer_open_tail(state, events);
+            crate::step::answer_open_tail(&mut state.messages, events);
             // The port's queue is fed by a host on a person's behalf — the
             // deck's `>` steer, `stella-serve`'s control channel — and by
             // nothing else. The engine's own two rungs push their text
@@ -102,7 +85,7 @@ pub(super) async fn consult_hosts(
         };
         match requery.requery(&signal).await {
             Some(block) => {
-                answer_open_tail(state, events);
+                crate::step::answer_open_tail(&mut state.messages, events);
                 state.messages.push(CompletionMessage::user(block));
                 state.steps_since_requery = 0;
             }

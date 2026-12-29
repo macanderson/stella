@@ -756,6 +756,24 @@ pub(crate) fn tail_awaits_a_result(messages: &[CompletionMessage]) -> bool {
         .is_some_and(|last| !open_tool_calls(&messages[last..]).is_empty())
 }
 
+/// The `ToolOutput::Error` that closes a `tool_use` caller-supplied history
+/// left open when a user message has to follow it, on a turn that carries on.
+const SUPERSEDED_TOOL_RESULT: &str =
+    "not executed — a new message arrived before the call was answered";
+
+/// Close an open call at the tail before a user message goes behind it. A
+/// provider rejects a result that is not the message right after its call.
+///
+/// For a message that cannot wait: a steer, a re-query block, a loop or stall
+/// steer, a restored working set. A drained steer lives nowhere but in the
+/// turn, so holding it back would lose it. Call this before the message's own
+/// event, so a transcript rebuilt from events keeps the order of `messages`.
+pub(crate) fn answer_open_tail(messages: &mut Vec<CompletionMessage>, events: &EventSender) {
+    if tail_awaits_a_result(messages) {
+        close_open_tool_calls(messages, SUPERSEDED_TOOL_RESULT, events);
+    }
+}
+
 /// Append synthetic error `tool_result`s for every `tool_use` in `messages`
 /// that nothing has answered, so the history stays valid for reuse.
 ///
@@ -766,13 +784,12 @@ pub(crate) fn tail_awaits_a_result(messages: &[CompletionMessage]) -> bool {
 /// announced call the same way `messages` does.
 ///
 /// Shared by every path that stops waiting for an answer: the cancellation
-/// check above, the aborts, the provider fallback, a steer or re-query that
-/// has to follow the call, and `Engine::handle_committed_result` (which
-/// appends the assistant message carrying the calls it is about to refuse to
-/// dispatch, then closes them here). They differ only in `message`. Keeping
-/// one implementation matters because the failure mode is silent and delayed
-/// — a missed pairing is not noticed until the NEXT provider call rejects the
-/// history outright.
+/// check above, the aborts, the provider fallback, [`answer_open_tail`], and
+/// `Engine::handle_committed_result` (which appends the assistant message
+/// carrying the calls it is about to refuse to dispatch, then closes them
+/// here). They differ only in `message`. Keeping one implementation matters
+/// because the failure mode is silent and delayed — a missed pairing is not
+/// noticed until the NEXT provider call rejects the history outright.
 pub(crate) fn close_open_tool_calls(
     messages: &mut Vec<CompletionMessage>,
     message: &str,
@@ -785,9 +802,9 @@ pub(crate) fn close_open_tool_calls(
                 call_id: call.call_id.clone(),
                 // Every caller closes an open call here because the *engine*
                 // decided not to run it (cancel, budget abort, soft-stop,
-                // provider fallback, a steer or re-query that has to follow
-                // it) — working as designed, never a tool defect, so this is
-                // a policy-plane refusal, not `Internal`.
+                // provider fallback, a user message that has to follow it) —
+                // working as designed, never a tool defect, so this is a
+                // policy-plane refusal, not `Internal`.
                 output: ToolOutput::classified_error(
                     stella_protocol::ErrorClass::RefusedByPolicy,
                     message.to_string(),

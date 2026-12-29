@@ -548,6 +548,7 @@ impl<'a> Engine<'a> {
         // The restoration rides the volatile tail — the same zone as a user
         // steer or a parked-wait wake (AGENTS.md #7): the stable prefix and
         // every cacheable block before it stay byte-identical.
+        crate::step::answer_open_tail(messages, events);
         messages.push(CompletionMessage::user(restoration.message));
     }
 }
@@ -962,6 +963,49 @@ mod tests {
         assert!(
             !restored.contains("recorded content"),
             "stale content is never resurrected: {restored}"
+        );
+    }
+
+    /// A caller's `tool_use` can still be open at the kept tail. The
+    /// restoration goes behind the call's result, never between the two.
+    #[tokio::test]
+    async fn a_restoration_lands_behind_the_answer_to_an_open_call() {
+        let provider = SummaryProvider;
+        let tools = MapTools {
+            files: Arc::new(Mutex::new(HashMap::from([(
+                "src/lib.rs".to_string(),
+                "1\tpub fn current() {}".to_string(),
+            )]))),
+            active: vec![],
+        };
+        let seams = TurnCapabilities::none();
+        let engine = Engine::assemble(&provider, &tools, config(), &NoopSleeper, seams);
+        let mut messages = vec![
+            CompletionMessage::system("sys"),
+            CompletionMessage::user("the task"),
+            filler("a0"),
+        ];
+        messages.extend(read_step("c1", "src/lib.rs", "1\tpub fn recorded() {}"));
+        messages.extend([filler("a1"), filler("a2")]);
+        let [open_call, _] = read_step("open", "src/other.rs", "");
+        messages.push(open_call);
+
+        summarize(&engine, &mut messages, 100_000).await;
+
+        assert!(
+            restoration_message(&messages).is_some(),
+            "anti-vacuity: this span really restores a file: {messages:?}"
+        );
+        let opened = messages
+            .iter()
+            .position(|m| m.tool_calls.iter().any(|call| call.call_id == "open"))
+            .expect("the open call is in the kept tail");
+        assert!(
+            messages[opened + 1]
+                .tool_results
+                .iter()
+                .any(|result| result.call_id == "open"),
+            "the restoration must not split the call from its result: {messages:?}"
         );
     }
 

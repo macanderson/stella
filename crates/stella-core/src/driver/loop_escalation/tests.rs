@@ -760,6 +760,41 @@ mod stall {
         assert_eq!(messages.len(), before, "the stalled turn is steered once");
     }
 
+    /// A sleep the caller's history left open still counts toward the stall,
+    /// so the steer can fire with that call at the tail. It goes behind the
+    /// call's result, in the transcript and on the event stream.
+    #[test]
+    fn a_stall_steer_lands_behind_the_answer_to_an_open_call() {
+        let mut messages = vec![CompletionMessage::user("optimize the portfolio")];
+        let [open_call, _] = call("c1", "sleep 600", "");
+        messages.push(open_call);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = EventSender::new(tx);
+
+        let outcome = check_loop_detection(
+            &EngineConfig::default(),
+            &StatusAndBash,
+            &mut messages,
+            &mut TurnMemos::new(0, false),
+            &mut LoopSteerBudget::default(),
+            0.0,
+            &events,
+        );
+
+        assert!(outcome.is_none(), "a stalled turn is steered, never killed");
+        assert_eq!(messages.len(), 4, "one result, then one steer: {messages:?}");
+        assert_eq!(messages[2].tool_results[0].call_id, "c1");
+        assert!(messages[3].content.starts_with(STALL_STEER_PREFIX));
+        let order: Vec<&str> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| match event {
+                AgentEvent::ToolResult { .. } => Some("result"),
+                AgentEvent::Steered { .. } => Some("steer"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ["result", "steer"]);
+    }
+
     /// Warn-once means once per **turn**, and the transcript it is read
     /// off is session-scoped: `run_turn` is handed the same `Vec` every
     /// turn, with each new prompt appended and nothing trimmed.
