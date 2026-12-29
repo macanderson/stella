@@ -719,8 +719,14 @@ async fn a_rate_limit_wait_before_a_refusal_does_not_stop_the_turn() {
         ],
     );
 
+    let started = PausedSleeper.now();
     let outcome = run_against_deadline(&provider, None, 500).await;
+    let elapsed = PausedSleeper.now().duration_since(started);
 
+    assert!(
+        elapsed >= std::time::Duration::from_secs(300),
+        "the turn must sit out the rate limit for this to test anything: {elapsed:?}"
+    );
     assert!(
         matches!(outcome, TurnOutcome::Completed { .. }),
         "the re-run needs 5s and has over 100s: {outcome:?}"
@@ -744,6 +750,7 @@ async fn a_provider_swap_drops_the_refused_providers_time() {
 
     let outcome = run_against_deadline(&narrow, Some(&SwapTo(&wide)), 115).await;
 
+    assert_eq!(narrow.calls(), 3, "the ladder is spent first: {outcome:?}");
     assert!(
         matches!(outcome, TurnOutcome::Completed { ref text, .. } if text == "rescued"),
         "the replacement needs 5s and has 25s: {outcome:?}"
