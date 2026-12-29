@@ -58,10 +58,14 @@ fn account_name(uid: libc::uid_t) -> Option<String> {
     if status != 0 || found.is_null() {
         return None;
     }
-    // SAFETY: a zero status and a non-null result mean the entry was filled in,
-    // and its `pw_name` points at a terminated string inside `strings`, which
-    // is still in scope.
-    let name = unsafe { std::ffi::CStr::from_ptr((*found).pw_name) };
+    // SAFETY: a zero status and a non-null result mean the call filled `entry`.
+    let entry = unsafe { entry.assume_init() };
+    if entry.pw_name.is_null() {
+        return None;
+    }
+    // SAFETY: `pw_name` is not null. It points at a terminated string inside
+    // `strings`, which is still in scope.
+    let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) };
     let name = name.to_str().ok()?.to_owned();
     (!name.is_empty()).then_some(name)
 }
@@ -135,7 +139,7 @@ mod tests {
         if id.status.success() {
             assert_eq!(account.name, expected);
         } else {
-            assert!(account.name.starts_with("uid-"), "{account:?}");
+            assert!(account.name.starts_with("uid-"));
         }
     }
 
