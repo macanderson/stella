@@ -14,6 +14,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
+use stella_context::MemoryAnchor;
+
 /// Source extensions a token must end in to count as a file reference.
 const ANCHOR_EXTS: &[&str] = &[
     "rs", "py", "ts", "tsx", "js", "jsx", "go", "md", "sql", "toml",
@@ -179,10 +181,41 @@ pub(crate) fn resolve_anchors(root: &Path, text: &str) -> Vec<String> {
     out
 }
 
+/// [`resolve_anchors`], with each anchor starting when its file was last
+/// modified: the text the memory is about has been there since then.
+pub(crate) fn dated_anchors(root: &Path, text: &str) -> Vec<MemoryAnchor> {
+    resolve_anchors(root, text)
+        .into_iter()
+        .map(|path| match super::world_time::modified_at(root, &path) {
+            Some(since) => MemoryAnchor::since(path, since),
+            None => MemoryAnchor::from(path),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn a_dated_anchor_starts_at_the_files_modification_time() {
+        let root = tempdir().unwrap();
+        let path = root.path().join("keys.rs");
+        std::fs::write(&path, "x").unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+        assert_eq!(
+            dated_anchors(root.path(), "keys.rs rotates hourly"),
+            [MemoryAnchor::since(
+                "keys.rs",
+                stella_context::format_rfc3339(1_700_000_000)
+            )]
+        );
+    }
 
     #[test]
     fn extract_path_anchors_finds_source_paths() {

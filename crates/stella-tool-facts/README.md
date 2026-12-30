@@ -10,8 +10,8 @@ assert_eq!(stella_tool_facts::catalog::group_for("read_file"), "files");
 
 ## Boundary
 
-Data, and pure tests over data. Four modules. Each answers a question a
-screen asks as often as the executor does.
+Data, and pure tests over data. Each module answers a question a screen or
+the CLI asks as often as the executor does.
 
 - `catalog` — the tool table. Each built-in is declared here once. A row
   carries the read-only bit, the risk grade, and the policy group.
@@ -19,6 +19,8 @@ screen asks as often as the executor does.
   group. A group beats `*`.
 - `subprocess_env` — the names a child process must never inherit. Keys and
   tokens. The ambient rights of a git checkout, too.
+- `person_decisions` — the `stella` commands that record what a person decided.
+  An agent may not run them. `bash` and the CLI both read this list.
 - `readiness` — search index coverage and whether it is below 50%.
 
 No registry. No dispatch. No MCP client. No network. No code graph. Those

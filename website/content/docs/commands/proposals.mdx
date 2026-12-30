@@ -24,6 +24,9 @@ stella never changes its own behavior silently. It can only *propose* changes. A
 
 For stella to create a proposal, the same idea must show up across **different tasks**, not just many times in one task. If one task mentions something twenty times, that counts as one piece of evidence, not twenty.
 
+Because a person decides, an agent can't run `keep`, `edit`, `ignore` or `retract`. If it tries,
+stella refuses and asks the agent to give you the command instead.
+
 ### `stella proposals list`
 
 Show pending proposals with the evidence behind each.

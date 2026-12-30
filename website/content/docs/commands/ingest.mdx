@@ -165,6 +165,10 @@ Records are never edited in place, so "the file changed" doesn't mean an overwri
 
 The same replacement rule applies outside `--refresh` too. Running `stella context keep` on a candidate whose lineage is already published is refused if the claim is identical, and it replaces the old version, with a link and a note in the log, when the claim differs.
 
+An agent can't run `stella ingest --refresh`, because it retires records. If it tries, stella
+refuses and asks the agent to give you the command. Plain `stella ingest` only writes proposals, so
+an agent can run it.
+
 ## The safety check runs outside the model
 
 The model is asked to split claims cleanly and to flag any content that looks executable, but nothing downstream simply trusts that it did. Whether a claim is properly split, quarantined, or held for testing is re-decided by a separate, predictable function in the core engine that can't be talked out of a rule by clever wording in a document. The model's job is extraction. The safety check's job is safety.

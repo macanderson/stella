@@ -213,6 +213,7 @@ old path still works.
 | [`src/skill_grant.rs`](src/skill_grant.rs) | A skill's `allowed-tools` grant as `ToolPolicy` algebra (#2682): the grant policy, per-name `operator ∧ grant` intersection, and resolution against an advertised surface. |
 | [`src/custom.rs`](src/custom.rs), [`src/validate.rs`](src/validate.rs) | Developer-defined TOML script tools — lenient discovery for a session, strict validation for `stella tools --validate` — and `CustomToolSet`, the decorator that layers them over an inner executor. |
 | [`src/foundry_gate.rs`](src/foundry_gate.rs), [`src/foundry_witness.rs`](src/foundry_witness.rs) | The tool foundry: the adoption gate that keeps a staged tool withheld until a human adopts them (re-checked at launch), and the witness run that proves a staged tool works. Staging the `<name>.toml` + `<name>.sh` pair under `.stella/tools/proposed/` is a hand step — the machine-authoring pass was retired in #3629 for want of a caller. |
+| [`src/command_words.rs`](src/command_words.rs) | Which program a shell command runs, and which subcommand of it. The forge redirect reads it for `gh`, and the refusal of a person's decision reads it for `stella`. |
 | [`src/exec.rs`](src/exec.rs) | Shared subprocess plumbing for the three spawn paths this crate owns (`bash`, custom tools, shell hooks): the capped two-stream capture, the process-group cancellation backstop (`GroupKillGuard`), and the one model-facing middle-out elision. |
 | [`subprocess_env`](../stella-tool-facts/src/subprocess_env.rs) | The credential deny-list and env hygiene applied as the last env mutation before any model- or repo-controlled spawn. Downstream crates use this, never a copy. |
 | [`src/hook_runner.rs`](src/hook_runner.rs) | The real-I/O half of the hooks framework (`stella-core` owns matching and blocking). |
@@ -340,6 +341,10 @@ tool's own `Internal` defect.
   The scrub is a deny-list pass over the inherited environment, so a value set
   before it is a value it can remove. An absent scratch directory injects
   nothing rather than an empty string a child would read as a valid path.
+- **`bash` and custom tools mark their child as started by a model.**
+  `person_decisions::mark_agent_child` sets `STELLA_AGENT_CHILD` after the
+  scrub, and the CLI reads it to refuse the commands only a person may run. A
+  new way to run a command a model chose has to call it too.
 
 ## Testing
 

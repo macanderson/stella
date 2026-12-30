@@ -1,14 +1,10 @@
-//! Domain scoping: the two scopes a recall runs under, and the two
-//! projections the corpus tag map feeds.
+//! Domain scoping: what one recall is partitioned to, and the two projections
+//! the corpus tag map feeds.
 //!
-//! Split out of [`super`] because the distinction between them is the subtlest
-//! thing in retrieval and had already been got wrong once. Judged against the
-//! session's scope, "shares a domain with the query" is the same predicate as
-//! "is tagged at all", so a gate admitting on it admitted the whole in-scope
-//! corpus (#2289, and the rung's removal and return in #2333). Keeping the
-//! ranking projection and the evidence projection side by side here makes the
-//! asymmetry visible: they read the same map through different scopes, and
-//! only one of them may decide whether a frame exists.
+//! A scope is two facts: the domains the workspace has, and the domains this
+//! query is about. One value cannot stand for both. Read as "the query's
+//! domains", the whole vocabulary partitions nothing and matches every tagged
+//! node, so a gate that admitted on it admitted the whole corpus.
 //!
 //! Like [`super::evidence`] and [`super::ranking`], everything here is a pure
 //! function over already-loaded rows — the parent owns the one query that
@@ -18,50 +14,51 @@ use std::collections::{HashMap, HashSet};
 
 use crate::candidates::NodeMeta;
 
-/// The two domain scopes one recall runs under.
+/// The domains one recall is about, against the domains the workspace has.
 ///
-/// They are separate because they answer different questions, and no single
-/// value answers both correctly:
-///
-/// - [`session`](Self::session) is the workspace vocabulary the session opened
-///   with. It **filters** (a node tagged exclusively outside it is not a
-///   candidate) and it **ranks** (`overlap_ranking`). Both are correct uses of
-///   a scope that does not vary per turn.
 /// - [`query`](Self::query) is what *this* goal selected — in the CLI, the
-///   domains owning the workspace files the goal named. It is the only one
-///   that may serve as admission **evidence** (`evidence_ids`), and then only
-///   when it is a non-empty **proper subset** of `session`. A scope equal to
-///   the vocabulary has narrowed nothing, so it admits nothing.
-///
-/// Collapsing them into one value was the #2289 regression. Narrowing
-/// `session` to repair it would have been worse rather than better: `session`
-/// also drives the exclusion filter, so a narrower value silently starts
-/// *suppressing* memories instead of merely declining to admit them. Two
-/// fields is the only shape that gets both halves right.
+///   domains owning the workspace files the goal named. It decides everything
+///   that varies per turn: what is left out (`partition`), what ranks
+///   higher (`overlap_ranking`), and what may be admitted on domain overlap
+///   (`evidence_ids`).
+/// - [`vocabulary`](Self::vocabulary) is every domain the workspace has. It
+///   decides nothing by itself. It is what says whether `query` narrowed
+///   anything, and which tags on a node still mean something.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecallScope {
-    /// The session's domain vocabulary. Empty means the whole workspace.
-    pub session: Vec<String>,
-    /// The domains this query selected. Empty means the query narrowed
-    /// nothing, which disarms the domain evidence channel.
+    /// Every domain in the workspace's taxonomy. Empty means the caller does
+    /// not know one.
+    pub vocabulary: Vec<String>,
+    /// The domains this query selected. Empty means it selected none, and the
+    /// recall then runs over the whole workspace.
     pub query: Vec<String>,
 }
 
 impl RecallScope {
-    /// A scope with no per-query narrowing: filters and ranks by `session`,
-    /// and can never admit on domain overlap.
-    ///
-    /// The honest default for a caller with no way to derive a per-query
-    /// scope, which is every caller except the CLI's `ScopedStore::query`.
-    pub fn session_only(session: &[String]) -> Self {
+    /// A scope for a caller that knows which domains it wants and not what
+    /// else the workspace has. It partitions and ranks by `domains`, and never
+    /// admits on domain overlap: without a vocabulary, nothing shows that
+    /// `domains` is a narrowing.
+    pub fn partition_only(domains: &[String]) -> Self {
         Self {
-            session: session.to_vec(),
-            query: Vec::new(),
+            vocabulary: Vec::new(),
+            query: domains.to_vec(),
         }
+    }
+
+    /// The domains this recall is confined to, or an empty slice when it is
+    /// not confined.
+    ///
+    /// A query that selected every domain is not confined. It has named a
+    /// scope and the scope is the workspace, which is the same as naming none.
+    pub(crate) fn partition(&self) -> &[String] {
+        let covers_vocabulary =
+            !self.vocabulary.is_empty() && self.vocabulary.iter().all(|d| self.query.contains(d));
+        if covers_vocabulary { &[] } else { &self.query }
     }
 }
 
-/// The domain-overlap **ranking** list: nodes sharing more of the session's
+/// The domain-overlap **ranking** list: nodes sharing more of the selected
 /// domains rank higher, folded into RRF like any other signal.
 ///
 /// Descending overlap, ties on node id. The tiebreak is not cosmetic: `metas`
@@ -72,9 +69,9 @@ impl RecallScope {
 pub(crate) fn overlap_ranking(
     metas: &[NodeMeta],
     tags: &HashMap<i64, Vec<String>>,
-    session: &HashSet<&str>,
+    selected: &HashSet<&str>,
 ) -> Vec<i64> {
-    if session.is_empty() {
+    if selected.is_empty() {
         return Vec::new();
     }
     let none: Vec<String> = Vec::new();
@@ -85,7 +82,7 @@ pub(crate) fn overlap_ranking(
                 .get(&m.id)
                 .unwrap_or(&none)
                 .iter()
-                .filter(|d| session.contains(d.as_str()))
+                .filter(|d| selected.contains(d.as_str()))
                 .count();
             (overlap > 0).then_some((m.id, overlap))
         })

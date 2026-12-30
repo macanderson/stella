@@ -22,7 +22,7 @@ use crate::context_records::{
     read_decisions, read_governance, read_promotions, write_governance,
 };
 
-use super::review::actor;
+use crate::identity;
 
 /// `stella context govern [MODE]` — show or change the governance mode.
 pub(crate) fn run_govern(
@@ -112,8 +112,13 @@ fn show_governance(root: &Path, governance: &Governance) -> Result<(), String> {
         println!("ledger enforcement grants:");
         for (lineage, event) in &grants {
             println!(
-                "  {lineage} — blocking since policy v{} (approved by {}: {})",
-                event.seq, event.approver, event.reason
+                "  {lineage} — blocking since policy v{} (approved by {}, {}: {})",
+                event.seq,
+                event.approver,
+                event
+                    .approver_basis
+                    .map_or("source of the name not recorded", |basis| basis.describe()),
+                event.reason
             );
         }
     }
@@ -195,10 +200,7 @@ pub(crate) fn run_promote(
         ));
     }
 
-    let approver = approver
-        .map(str::to_string)
-        .or_else(git_identity)
-        .unwrap_or_else(actor);
+    let approver = identity::approver(approver);
     // The record's author, for separation: the publish actor from the local
     // decision ledger when this machine published it. Absent means "could
     // not be established" — and under separation that fails CLOSED.
@@ -217,7 +219,7 @@ pub(crate) fn run_promote(
                     entry.record.handle
                 ));
             }
-            Some(author) if *author == approver => {
+            Some(author) if identity::is_same_person(author, &approver.name) => {
                 return Err(format!(
                     "proposer/approver separation is on: {author} authored ^{} and cannot \
                      approve its own enforcement — a different identity must run this \
@@ -238,7 +240,8 @@ pub(crate) fn run_promote(
             lineage_id: lineage,
             from: current.to_string(),
             to: to.to_string(),
-            approver: approver.clone(),
+            approver: approver.name.clone(),
+            approver_basis: Some(approver.basis),
             proposer,
             reason: reason.to_string(),
             mode: governance.mode.as_str().to_string(),
@@ -246,11 +249,13 @@ pub(crate) fn run_promote(
         },
     )?;
     println!(
-        "  {}  ^{} {} → {} · policy v{version} · approved by {approver}",
+        "  {}  ^{} {} → {} · policy v{version} · approved by {} ({})",
         "promoted".green(),
         entry.record.handle,
         current,
-        to
+        to,
+        approver.name,
+        approver.basis.describe()
     );
     println!(
         "    {}",
@@ -269,18 +274,4 @@ pub(crate) fn run_promote(
         );
     }
     Ok(())
-}
-
-/// `git config user.email`, the identity promotions default to — a real,
-/// review-visible identity where one exists, unlike a local username.
-fn git_identity() -> Option<String> {
-    let output = std::process::Command::new("git")
-        .args(["config", "user.email"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let email = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!email.is_empty()).then_some(email)
 }

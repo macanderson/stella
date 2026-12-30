@@ -12,7 +12,7 @@ use crate::embed::{
     EmbedError, Embedder, EmbedderFingerprint, Embedding, HashEmbedder, SimilarityPosture,
 };
 use crate::store::{ContextStore, NodeInput, NodeKind};
-use crate::writeback::ContextDelta;
+use crate::writeback::{ContextDelta, ValidityEnd};
 use contextgraph_types::ContextQuery;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -837,7 +837,7 @@ async fn ending_an_anchor_stops_live_recall_traversing_it() {
     let deleted_at = store.clock().now_rfc3339();
     assert!(
         store
-            .end_anchor_validity(anchor.edge_id, &deleted_at)
+            .end_anchor_validity(anchor.edge_id, &deleted_at, ValidityEnd::Recorded)
             .unwrap()
     );
 

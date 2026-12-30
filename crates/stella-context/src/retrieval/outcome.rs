@@ -297,6 +297,13 @@ pub struct RecallResult {
     /// that silently vanished candidates would be exactly the truncation that
     /// principle bans.
     pub no_evidence_cut: usize,
+    /// How many live nodes were left out because they belong to domains this
+    /// query did not select ([`RecallScope`](crate::RecallScope)). Zero when
+    /// the query selected none, or all of them.
+    ///
+    /// Reported for the same reason as [`Self::no_evidence_cut`]: a partition
+    /// that hid candidates without saying so would look like an empty store.
+    pub out_of_scope_cut: usize,
     /// Whether the IVF index served the similarity scan instead of the exact
     /// one.
     ///

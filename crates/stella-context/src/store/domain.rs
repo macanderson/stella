@@ -54,6 +54,18 @@ pub(crate) fn tag_node_domains(
     Ok(added)
 }
 
+/// Remove every domain tag from a node.
+///
+/// For the taxonomy, which states a path's domains whole. [`tag_node_domains`]
+/// only adds, and a tag left over from an old taxonomy would keep its node in,
+/// or out of, the wrong recalls.
+pub(crate) fn clear_node_domains(conn: &Connection, node_id: i64) -> Result<usize, ContextError> {
+    Ok(conn.execute(
+        "DELETE FROM node_domains WHERE node_id = ?1",
+        params![node_id],
+    )?)
+}
+
 /// Tag an edge/fact with domains (auto-creating unknown ones). Returns the
 /// number of new tag associations written.
 pub(crate) fn tag_edge_domains(
@@ -100,44 +112,52 @@ pub(crate) fn domains_by_node(
     Ok(out)
 }
 
-/// Live node ids that carry a domain tag but NONE in `scope` — exactly the
-/// set a scoped recall must exclude. Untagged nodes are never returned (they
-/// stay candidates): most memories — reflections whose lessons name no domain,
-/// episodes from turns that touched no taxonomy-covered file — are untagged,
-/// and a scope filter that dropped them would silence recall entirely the
-/// moment `stella init` writes a taxonomy. An empty `scope` returns an empty
-/// set (nothing is out of scope).
+/// Live node ids a recall partitioned to `partition` leaves out: those tagged
+/// with some domain of `vocabulary` and with none in `partition`.
 ///
-/// The out-of-scope test runs in one SQL statement (an anti-join against the
-/// in-scope tag set) rather than materializing every tagged id in memory and
-/// differencing in Rust — a large initialized workspace can carry many tags
-/// unrelated to the active scope.
+/// Two kinds of node are never returned, because nothing says they belong to
+/// another domain:
+///
+/// - an **untagged** node. Most memories are untagged: a lesson that names no
+///   domain, an episode from a turn that touched no file the taxonomy covers.
+///   Dropping them would silence recall the moment `stella init` writes a
+///   taxonomy.
+/// - a node whose only tags are **outside the vocabulary**. The taxonomy that
+///   gave it those tags is gone, and today's knows nothing about it.
+///
+/// An empty `vocabulary` means the caller does not know one, and every tag then
+/// counts. An empty `partition` leaves nothing out.
+///
+/// The test runs in SQL rather than by loading every tag and differencing in
+/// Rust: a large workspace carries many tags unrelated to this query.
 pub(crate) fn node_ids_excluded_by_scope(
     conn: &Connection,
-    scope: &[String],
+    partition: &[String],
+    vocabulary: &[String],
 ) -> Result<std::collections::HashSet<i64>, ContextError> {
-    if scope.is_empty() {
+    if partition.is_empty() {
         return Ok(std::collections::HashSet::new());
     }
-    let placeholders = std::iter::repeat_n("?", scope.len())
-        .collect::<Vec<_>>()
-        .join(",");
+    let marks = |n: usize| std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",");
+    let known = if vocabulary.is_empty() {
+        String::new()
+    } else {
+        format!("AND d.name IN ({})", marks(vocabulary.len()))
+    };
     let sql = format!(
         "SELECT DISTINCT nd.node_id FROM node_domains nd
          JOIN node n ON n.id = nd.node_id
-         WHERE n.superseded_at IS NULL
+         JOIN domain d ON d.id = nd.domain_id
+         WHERE n.superseded_at IS NULL {known}
            AND nd.node_id NOT IN (
              SELECT nd2.node_id FROM node_domains nd2
-             JOIN domain d ON d.id = nd2.domain_id
-             WHERE d.name IN ({placeholders})
-           )"
+             JOIN domain d2 ON d2.id = nd2.domain_id
+             WHERE d2.name IN ({})
+           )",
+        marks(partition.len())
     );
     let mut stmt = conn.prepare(&sql)?;
-    let mut set = std::collections::HashSet::new();
-    for r in stmt.query_map(rusqlite::params_from_iter(scope.iter()), |r| {
-        r.get::<_, i64>(0)
-    })? {
-        set.insert(r?);
-    }
-    Ok(set)
+    let names = vocabulary.iter().chain(partition);
+    let rows = stmt.query_map(rusqlite::params_from_iter(names), |r| r.get::<_, i64>(0))?;
+    rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
 }

@@ -52,3 +52,37 @@ async fn mount_ends_world_validity_for_an_anchor_whose_file_is_gone() {
         "the anchor remains believed; only its world validity ended"
     );
 }
+
+/// A switch to a branch without the file, and back, with a session on each. The
+/// anchor holds again, and the gap stays on record.
+#[tokio::test]
+async fn mount_starts_an_anchor_again_when_its_file_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let context_db = stella_store::workspace_private_sqlite_path(dir.path(), "context.db").unwrap();
+    let file = dir.path().join("lib.rs");
+    std::fs::write(&file, "fn lib() {}").unwrap();
+    let context = stella_context::ContextStore::open(&context_db).unwrap();
+    context
+        .upsert(ContextDelta::new().with_memory(
+            MemoryInput::reflection("about lib", Vec::<String>::new()).with_anchors(["lib.rs"]),
+        ))
+        .await
+        .unwrap();
+    let mount = || drop(SessionMemory::open(dir.path(), false).expect("session memory opens"));
+
+    std::fs::remove_file(&file).unwrap();
+    mount();
+    assert!(context.open_anchors().unwrap().is_empty());
+
+    std::fs::write(&file, "fn lib() {}").unwrap();
+    mount();
+    mount();
+    assert_eq!(context.open_anchors().unwrap().len(), 1);
+    let spans = context
+        .facts_as_of(None)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.predicate == stella_context::ANCHOR_REL)
+        .count();
+    assert_eq!(spans, 2, "one for each time the file was there");
+}

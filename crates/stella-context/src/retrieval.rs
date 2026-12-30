@@ -64,16 +64,15 @@ impl ContextStore {
         self.recall_scoped(q, &[]).await
     }
 
-    /// Hybrid retrieval scoped to `domains`: fuse → dedup →
+    /// Hybrid retrieval partitioned to `domains`: fuse → dedup →
     /// diversify → budget-pack → coverage gate. When `domains` is non-empty it
-    /// **filters out** nodes tagged exclusively with out-of-scope domains AND
-    /// **boosts** relevance by domain overlap (a frame sharing more of the
-    /// query's domains ranks higher). Untagged nodes always stay candidates:
-    /// most memories carry no domain tag, and a scope that dropped them would
-    /// return nothing the moment a workspace taxonomy exists. An empty
-    /// `domains` slice behaves exactly like [`Self::recall`]. Every returned
-    /// frame carries its domains in provenance so a citation view can show
-    /// them.
+    /// **leaves out** every node tagged with some domain and with none of
+    /// these, AND **ranks** by overlap (a frame sharing more of `domains` ranks
+    /// higher). Untagged nodes always stay candidates: most memories carry no
+    /// domain tag, and a scope that dropped them would return nothing the
+    /// moment a workspace taxonomy exists. An empty `domains` slice behaves
+    /// exactly like [`Self::recall`]. Every returned frame carries its domains
+    /// in provenance so a citation view can show them.
     ///
     /// # Query fields not honored yet
     ///
@@ -119,16 +118,16 @@ impl ContextStore {
     /// silently handing that turn four frames instead of five. Suppression the
     /// plane cannot mark on its own rows arrives through
     /// [`Self::recall_scoped_excluding`].
-    /// Domain overlap **ranks** here but never **admits**: this entry point
-    /// takes only a session scope, and admission evidence needs a per-query
-    /// one ([`RecallScope`]). A caller that can derive one goes through
+    /// Domain overlap never **admits** here. It may only do so when `domains` is
+    /// part of the whole vocabulary, and this call is not told what that is
+    /// ([`RecallScope`]). A caller that knows both should use
     /// [`Self::recall_scoped_excluding`].
     pub async fn recall_scoped(
         &self,
         q: &ContextQuery,
         domains: &[String],
     ) -> Result<RecallResult, ContextError> {
-        self.recall_scoped_excluding(q, &RecallScope::session_only(domains), &HashSet::new())
+        self.recall_scoped_excluding(q, &RecallScope::partition_only(domains), &HashSet::new())
             .await
     }
 
@@ -146,8 +145,7 @@ impl ContextStore {
     /// read. The CLI's post-recall filter survives as a net, and is now provably
     /// a no-op for this provider.
     /// This is also the only entry point that can admit on domain overlap,
-    /// because it is the only one that takes a per-query scope — see
-    /// [`RecallScope`] for why the two scopes cannot be one value.
+    /// because it is the only one that takes a whole [`RecallScope`].
     pub async fn recall_scoped_excluding(
         &self,
         q: &ContextQuery,
@@ -201,8 +199,7 @@ impl ContextStore {
             max_frames: q.max_frames,
             max_tokens: q.max_tokens,
             terms: query_terms(q),
-            domains: scope.session.clone(),
-            query_scope: scope.query.clone(),
+            scope: scope.clone(),
             fingerprint: self.fingerprint().id(),
             similarity_floor,
         };
@@ -252,7 +249,8 @@ impl ContextStore {
 /// which travels beside this rather than inside it, and `goal`/`query_text`,
 /// whose only use downstream was producing `terms`.
 struct RecallInputs {
-    /// Uris to resolve to anchor node ids for the graph expansion.
+    /// Uris or workspace-relative paths to resolve to anchor node ids for the
+    /// graph expansion.
     anchors: Vec<String>,
     /// Transaction-time pin for which fact edges are visible.
     as_of: Option<String>,
@@ -278,14 +276,10 @@ struct RecallInputs {
     /// Lowercased query terms for the lexical fallback, precomputed so the
     /// blocking pass needs neither `goal` nor `query_text`.
     terms: Vec<String>,
-    /// The session's domain scope (empty = whole workspace). Filters
-    /// out-of-scope nodes and ranks overlap; never admits.
-    domains: Vec<String>,
-    /// The domains THIS query selected ([`RecallScope::query`]). Admission
-    /// evidence, and only when it narrows [`Self::domains`] — the check is
-    /// [`evidence::scope_is_query_conditional`], applied at the point of use so
-    /// the two scopes travel together and cannot be conflated in between.
-    query_scope: Vec<String>,
+    /// The workspace's domain vocabulary and the domains this query selected.
+    /// [`RecallScope::partition`] says what the pair leaves out, and
+    /// [`evidence::scope_is_query_conditional`] whether it may admit.
+    scope: RecallScope,
     /// The embedder fingerprint whose vectors this recall may read (`L-C2`).
     fingerprint: String,
     /// `Some(floor)` when the active embedder declares
@@ -328,13 +322,23 @@ fn recall_blocking(
     q: &RecallInputs,
     query_vec: &[f32],
 ) -> Result<RecallResult, ContextError> {
-    // Scope excludes only nodes whose tags are all out of scope;
-    // untagged nodes pass (the overlap boost in 3b still ranks
-    // in-scope tags above them). Dropping untagged nodes here silenced
-    // recall completely after `stella init`: reflections and episodes
-    // are commonly written with no domain tag. The exclusion set is an
-    // empty no-op when `domains` is empty.
-    let excluded = node_ids_excluded_by_scope(conn, &q.domains)?;
+    // The anchors and what they touch come first, because they are exempt from
+    // the partition below: a file the goal named, and a memory about that file,
+    // are related to this query whatever domain they were tagged with.
+    let anchor_ids = node_ids_for_uris(conn, &q.anchors)?;
+    let anchor_neighbors =
+        neighbors_valid_at(conn, &anchor_ids, q.as_of.as_deref(), q.valid_at.as_deref())?;
+    // The partition: nodes that belong to other domains are not candidates.
+    // Untagged nodes pass (see `node_ids_excluded_by_scope`). A query that
+    // selected no domain, or all of them, partitions nothing.
+    let partition = q.scope.partition();
+    let mut excluded = node_ids_excluded_by_scope(conn, partition, &q.scope.vocabulary)?;
+    for id in anchor_ids
+        .iter()
+        .chain(anchor_neighbors.iter().map(|(id, _)| id))
+    {
+        excluded.remove(id);
+    }
     // Metadata only — no content bodies cross the boundary here.
     let mut metas = live_node_metas(conn, q.as_of.as_deref())?;
     // Suppressed ids drop out here, where every signal converges — one filter
@@ -344,10 +348,21 @@ fn recall_blocking(
     if !q.excluded_ids.is_empty() {
         metas.retain(|m| !q.excluded_ids.contains(&m.public_id));
     }
-    if !excluded.is_empty() {
-        metas.retain(|m| !excluded.contains(&m.id));
-    }
-    let anchor_ids = node_ids_for_uris(conn, &q.anchors)?;
+    // A node with no body is a graph endpoint: a file or a domain that exists
+    // so edges have somewhere to land. It seeds the expansion below and is
+    // never a frame, because a frame with nothing to read still costs a slot,
+    // and an anchored one is packed ahead of everything else. It leaves before
+    // the partition is counted, so the count is of things a reader could miss.
+    let endpoints: Vec<i64> = metas
+        .iter()
+        .filter(|m| m.content_blank)
+        .map(|m| m.id)
+        .collect();
+    metas.retain(|m| !m.content_blank);
+    let before_partition = metas.len();
+    metas.retain(|m| !excluded.contains(&m.id));
+    let out_of_scope_cut = before_partition - metas.len();
+    excluded.extend(endpoints);
 
     let meta_by_id: HashMap<i64, &NodeMeta> = metas.iter().map(|m| (m.id, m)).collect();
 
@@ -400,14 +415,16 @@ fn recall_blocking(
     cos_scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let coverage = coverage_score(&cos_scored, q.tuning.coverage_topk);
 
-    // 3b. Domain-overlap ranking (only when the query is domain-scoped):
-    //     nodes sharing more of the query's domains rank higher. Folded
-    //     into RRF like any other signal.
+    // 3b. Domain-overlap ranking (only when the query is partitioned): nodes
+    //     sharing more of the selected domains rank higher. Folded into RRF
+    //     like any other signal. A query that selected nothing gets no such
+    //     list: every tagged node shares a domain with the whole vocabulary,
+    //     so ranking by that would only favour nodes for having tags.
     //
     //     The corpus-wide tag map is loaded ONLY here, for the overlap
-    //     scan. An unscoped recall needs tags for the frames it mints and
+    //     scan. An unpartitioned recall needs tags for the frames it mints and
     //     nothing else, and fetches just those ([`candidate_domains`]).
-    let query_domains: HashSet<&str> = q.domains.iter().map(String::as_str).collect();
+    let query_domains: HashSet<&str> = partition.iter().map(String::as_str).collect();
     let scoped_domains: HashMap<i64, Vec<String>> = if query_domains.is_empty() {
         HashMap::new()
     } else {
@@ -499,8 +516,11 @@ fn recall_blocking(
         seeds.sort_unstable();
         seeds.dedup();
         let anchor_set: HashSet<i64> = anchor_ids.iter().copied().collect();
-        let (anchor_seeds, vector_seeds): (Vec<i64>, Vec<i64>) =
-            seeds.iter().partition(|s| anchor_set.contains(s));
+        let vector_seeds: Vec<i64> = seeds
+            .iter()
+            .copied()
+            .filter(|s| !anchor_set.contains(s))
+            .collect();
         let mut graph_weight: HashMap<i64, f64> = HashMap::new();
         for &s in &seeds {
             // Seeds themselves are relevant context (an open file, a
@@ -508,12 +528,7 @@ fn recall_blocking(
             *graph_weight.entry(s).or_insert(0.0) += 1.0;
         }
         let mut anchor_adjacent: HashSet<i64> = HashSet::new();
-        for (neighbor, weight) in neighbors_valid_at(
-            conn,
-            &anchor_seeds,
-            q.as_of.as_deref(),
-            q.valid_at.as_deref(),
-        )? {
+        for &(neighbor, weight) in &anchor_neighbors {
             anchor_adjacent.insert(neighbor);
             *graph_weight.entry(neighbor).or_insert(0.0) += weight;
         }
@@ -556,13 +571,10 @@ fn recall_blocking(
         // embedded node is in the vector list, so on any store with
         // ≥`max_frames` live nodes the budget filled every slot regardless of
         // score, and a small workspace surfaced the same frames on every
-        // prompt. Note that admission is a **stricter** test than the fusion's
-        // "grounded signal": domain overlap ranks above against the SESSION
-        // scope, but admits only against the narrower per-query scope, because
-        // only the latter varies with what was asked (see [`evidence`]'s
-        // module doc, #2289 and #2333). The gate runs before the shortlist cut
-        // so an inadmissible head cannot displace admissible candidates ranked
-        // below it, and its refusals are counted, never silent (`L-C5`).
+        // prompt. Domain overlap admits only when the query narrowed a known
+        // vocabulary (see [`evidence`]'s module doc). The gate runs before the
+        // shortlist cut, so a node it refuses cannot push out one it would let
+        // in. Each refusal is counted (`L-C5`).
         if q.tuning.require_evidence {
             let pass = term_pass(conn, &excluded, q)?;
             let semantic_hits: Vec<i64> = match q.similarity_floor {
@@ -577,13 +589,13 @@ fn recall_blocking(
                 None => Vec::new(),
             };
             // The domain evidence channel. Free of extra I/O by construction:
-            // a query scope that narrows a non-empty session scope means
+            // a query that narrows a non-empty vocabulary is partitioned, so
             // `scoped_domains` — the corpus tag map — was already loaded for
-            // the overlap ranking above, so this is a filter over rows in
+            // the overlap ranking above, and this is a filter over rows in
             // hand, never a second scan.
             let domain_evidence: Vec<i64> =
-                if evidence::scope_is_query_conditional(&q.query_scope, &q.domains) {
-                    scope::evidence_ids(&metas, &scoped_domains, &q.query_scope)
+                if evidence::scope_is_query_conditional(&q.scope.query, &q.scope.vocabulary) {
+                    scope::evidence_ids(&metas, &scoped_domains, &q.scope.query)
                 } else {
                     Vec::new()
                 };
@@ -708,6 +720,7 @@ fn recall_blocking(
         considered,
         candidates_cut,
         no_evidence_cut,
+        out_of_scope_cut,
         used_ann_index,
         ann_probes,
         vectors_scored,

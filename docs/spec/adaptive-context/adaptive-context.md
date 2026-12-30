@@ -225,23 +225,20 @@ where nothing qualifies returns zero frames, and every refusal is counted in
 the drop report (§5.5). Ranking orders the admissible; it never launders mere
 existence into relevance.
 
-Admission is strictly narrower than ranking, and domain overlap shows why the
-distinction has to be structural rather than a matter of care. A recall carries
-two domain scopes. The **session** scope is the workspace's vocabulary: it
-filters (a node tagged wholly outside it is not a candidate) and it ranks.
-The **query** scope is what this goal selected — the domains owning the files
-the goal named. Only the second may admit, and only when it is a non-empty
-proper subset of the first.
+A recall also carries a domain scope, which is two lists. The **vocabulary** is
+every domain the workspace has. The **query** list is what this goal selected:
+the domains owning the files the goal named. The query list partitions the
+corpus. A memory tagged only with other known domains is not a candidate, and
+the drop report counts it. Three kinds of memory stay candidates whatever their
+tags: one with no tag, one whose only tags are domains the workspace has
+dropped, and one attached to a file the goal named. A goal that selected no domain,
+or all of them, has narrowed nothing, so nothing is left out.
 
-The proper-subset condition is the part that makes the gate work. Judged against the
-session scope, "shares a domain with the query" and "is tagged at all" are the
-same predicate, and the second is already the filter every candidate passed to
-get here — so the rung would admit the whole in-scope corpus and the gate would
-be decorative. A scope must narrow to discriminate. Narrowing the *session*
-scope instead is not an alternative: it also drives the exclusion filter, so a
-narrower value silently starts suppressing memories rather than merely
-declining to admit them. Two scopes, one of which may admit, is the only shape
-that gets both halves right.
+Domain overlap may admit a memory only when the query list is a non-empty
+proper subset of the vocabulary. Judged against the whole vocabulary, "shares a
+domain with the query" and "is tagged at all" are the same predicate, so the
+rung would admit every tagged memory. A scope must narrow to discriminate.
+ADR 0050 records why both rules read the query list.
 
 ### 6.2 The frame
 

@@ -1140,7 +1140,7 @@ fn ending_world_validity_hides_the_present_and_preserves_the_past() {
     );
 
     // The file is deleted at T2. World validity ends; belief is untouched.
-    assert!(end_world_validity(&conn, edge, T2).unwrap());
+    assert!(end_world_validity(&conn, edge, T2, "recorded").unwrap());
 
     // The present no longer recalls it...
     assert!(
@@ -1189,11 +1189,11 @@ fn ending_world_validity_twice_keeps_the_first_end_date() {
     .unwrap();
 
     assert!(
-        end_world_validity(&conn, edge, T1).unwrap(),
+        end_world_validity(&conn, edge, T1, "recorded").unwrap(),
         "first close wins"
     );
     assert!(
-        !end_world_validity(&conn, edge, T3).unwrap(),
+        !end_world_validity(&conn, edge, T3, "recorded").unwrap(),
         "a second close must not move the date a file actually disappeared"
     );
     // Still invisible at T3, and the recorded end is T1 rather than T3.

@@ -129,6 +129,8 @@ went stale before.
 | [`src/retrieval/tuning.rs`](src/retrieval/tuning.rs) | `RecallTuning` and every `DEFAULT_*` knob, with the reasoning for each value. Change what a recall is tuned by here; change what it *does* one file up. |
 | [`src/retrieval/outcome.rs`](src/retrieval/outcome.rs) | What a recall reports: `RecallResult`, `DroppedFrame`/`DropReason`, `SelectionReason`, `RecallTier`, and the crate-private `Ranked` shortlist candidate. |
 | [`src/writeback.rs`](src/writeback.rs) | `ContextDelta` and `upsert`, plus bi-temporal fact supersession (`apply_fact`) and the `facts_as_of` audit read. |
+| [`src/writeback/anchors.rs`](src/writeback/anchors.rs) | Record-to-file anchors: when each one started, when it ended, and what the end date rests on (`ValidityEnd`). |
+| [`src/writeback/taxonomy.rs`](src/writeback/taxonomy.rs) | The domain taxonomy, written whole. A path that moved gets its owner corrected; a path that was dropped loses it. |
 | [`src/provider.rs`](src/provider.rs) | The `ContextProvider` trait, `ContextStore`'s implementation of it (`info`/`capabilities`/`query`/`verify`), and `ProviderRegistry` fan-out. |
 | [`src/embed.rs`](src/embed.rs) | A re-export of [`stella-embed`](../stella-embed), which now owns the `Embedder` seam, `EmbedderFingerprint` and the offline `HashEmbedder` default. The seam moved down to a leaf so `stella-graph` could share it for semantic code search without either plane depending on the other; nothing above this module changed. |
 | [`src/clock.rs`](src/clock.rs) | `Clock`, `SystemClock`, `FixedClock`, `format_rfc3339`. Inject `FixedClock` whenever a test needs an exact T1→T2 correction. |
@@ -209,6 +211,22 @@ place.
   What compaction does *not* bound is the live row count: a node whose uri
   changed (renamed or deleted file) is still orphaned live, serving its
   last-known content until something supersedes it.
+- **World time is when something was so, never when somebody looked.** An anchor
+  starts at a time the caller can show: the file's modification time for a
+  memory, the start of the turn for an episode. It ends at the deletion commit,
+  or by the time its folder last changed, and `ValidityEnd` says which. Only when
+  neither can answer does it carry the clock of the scan, marked `Observed`.
+- **Writing a forgotten memory again does not bring it back.** The node stays
+  superseded, the write is listed in
+  `UpsertReceipt::suppressed_memory_node_ids`, and `restore_node` is the only
+  thing that lifts it.
+- **A domain scope leaves nodes out only when the query narrowed it.**
+  `RecallScope` holds the workspace's vocabulary and the domains this query
+  selected. Nodes tagged only with other known domains are left out and counted
+  in `RecallResult::out_of_scope_cut`. Untagged nodes, nodes whose only tags the
+  vocabulary has dropped, and nodes attached to a file the query named all
+  stay. A goal that names no file selects no domain, so its recall runs over the
+  whole workspace.
 - **`stella memory forget` reaches in here now.** The tombstone in `store.db`
   stays canonical — it is surface-aware, carries the reason, and outlives the
   row — and the forget is *projected* onto `node.superseded_at`, where every
@@ -270,12 +288,12 @@ place.
 
 ## Export views
 
-`context.db` holds two read-only views for programs outside Stella. A reader
+`context.db` holds read-only views for programs outside Stella. A reader
 opens the file read-only and selects from them. It needs no Stella code. The
 views keep their names and their columns. A change that would break them adds a
 `_v2` view beside them instead, and the migration tests pin both column lists.
-The views arrived with schema version 14, so a store an older Stella last
-opened does not have them yet.
+The first two arrived with schema version 14 and the third with version 15, so a
+store an older Stella last opened does not have them yet.
 
 `export_memories_v1` holds one row per live memory. A memory a person forgot is
 not in it, and neither is the old text of an edited one.
@@ -287,6 +305,27 @@ not in it, and neither is the old text of an edited one.
 | `kind` | The memory's kind, such as `reflection`. |
 | `content` | The current text. |
 | `recorded_at` | When the current text was written, in RFC 3339 UTC. |
+
+`export_memory_domains_v1` holds one row per live memory and domain. A memory
+with two domains has two rows. A memory with none has no row here, and is still
+in `export_memories_v1`.
+
+| Column | Meaning |
+|---|---|
+| `lineage` | The memory's lasting id. |
+| `domain` | The name of one domain it is tagged with. |
+
+`export_memories_v1` lists every domain's memories, so a reader that should see
+one domain has to ask for it:
+
+```sql
+SELECT content FROM export_memories_v1
+ WHERE lineage IN (SELECT lineage FROM export_memory_domains_v1
+                    WHERE domain = 'billing');
+```
+
+The views filter for the reader. They do not keep it out. A program that can
+open the file can read every table in it.
 
 `export_memory_uses_v1` holds one row each time a turn put a memory in front of
 the model. Each row is a `context_use` record from the ledger, so a row never

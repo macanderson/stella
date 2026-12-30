@@ -44,18 +44,20 @@ use schema::{migrate, register_fingerprint};
 // the path every consumer uses, so the split is invisible outside this file.
 pub use compact::{CompactionWatermark, ContextCompactPolicy, ContextCompactReport};
 pub(crate) use domain::{
-    domains_by_node, node_ids_excluded_by_scope, tag_edge_domains, tag_node_domains, upsert_domain,
+    clear_node_domains, domains_by_node, node_ids_excluded_by_scope, tag_edge_domains,
+    tag_node_domains, upsert_domain,
 };
 pub(crate) use edge::{
-    close_edge, edges_as_of, end_world_validity, insert_edge, neighbors_valid_at, open_anchors,
+    AnchorRow, close_edge, edges_as_of, end_world_validity, ended_anchors, insert_edge,
+    neighbors_valid_at, open_anchors,
 };
 pub(crate) use embedding::{
     blob_to_vector, embedding_exists, nodes_missing_embedding, store_embedding, vector_to_blob,
 };
 pub use node::{NodeInput, NodeKind, NodeRow};
 pub(crate) use node::{
-    map_node_row, node_by_id, node_exists_any_state, node_ids_for_uris, restore_node,
-    supersede_node, upsert_node,
+    map_node_row, node_by_id, node_exists_any_state, node_ids_for_uris, node_is_superseded,
+    restore_node, supersede_node, upsert_node,
 };
 pub use record::MemoryRevision;
 pub(crate) use record::{insert_episode, insert_memory, memory_kind, memory_revisions};
@@ -606,6 +608,9 @@ impl ContextStore {
     /// Lift a suppression, making the node a candidate again. The exact
     /// inverse of [`Self::supersede_node`]; returns whether anything was
     /// lifted.
+    ///
+    /// Nothing else lifts one. Writing the same content again with
+    /// [`Self::upsert`] updates the row and leaves it suppressed.
     pub fn restore_node(&self, public_id: &str) -> Result<bool, ContextError> {
         restore_node(&self.conn(), public_id)
     }

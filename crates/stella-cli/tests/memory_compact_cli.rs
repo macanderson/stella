@@ -72,6 +72,9 @@ fn run(workspace: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(workspace)
         .env("STELLA_DATA_DIR", workspace.join("data"))
+        // `memory forget` is refused when an agent runs it, and an agent may be
+        // what runs these tests.
+        .env_remove(stella_tools::person_decisions::AGENT_CHILD_ENV)
         .output()
         .expect("run stella")
 }

@@ -281,12 +281,17 @@ pub(crate) async fn init_workspace(
 
     let path = domains.save(workspace_root)?;
 
-    // Persist the taxonomy into the context plane too: domain descriptions
-    // plus bi-temporal `covers_path` facts, so recall can fuse on them and a
-    // re-run after the taxonomy shifts supersedes (never deletes) the old
-    // beliefs. Best-effort — a store that won't open already warned.
-    if let Some(m) = SessionMemory::open(workspace_root, false) {
-        m.record_taxonomy(&domains).await;
+    // Persist the taxonomy into the context plane too, so recall scopes by it
+    // and a re-run corrects which domain owns a path. `domains.toml` is already
+    // saved, so a failure here is reported and does not fail the command. A
+    // store that won't open already warned.
+    if let Some(m) = SessionMemory::open(workspace_root, false)
+        && let Err(e) = m.record_taxonomy(&domains).await
+    {
+        io.step(format!(
+            "! The domains are saved, but memory still uses the old ones: {e}. \
+             Run `stella init` again to retry."
+        ));
     }
 
     io.step(format!(

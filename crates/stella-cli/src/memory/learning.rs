@@ -62,6 +62,7 @@ mod rule_lifecycle;
 /// that happens to call it.
 #[cfg(test)]
 mod dedupe;
+mod live;
 
 /// Drop the lessons the store cannot write, keeping every one it can.
 ///
@@ -288,7 +289,7 @@ impl SessionMemory {
         // the loop keeps re-learning is exactly the recurrence the skill and
         // rule miners count. Dropping it here starved both miners of the
         // most common recurrence shape there is.
-        let (novel, restatements) = self.partition_known(lessons);
+        let (mut novel, restatements) = self.partition_known(lessons);
 
         if novel.is_empty() && restatements.is_empty() {
             return ReflectionReport {
@@ -351,10 +352,7 @@ impl SessionMemory {
                         // `verify.rs` is the subject of every lesson whose
                         // condition merely mentions it.
                         .with_anchors(
-                            crate::memory::anchors::resolve_anchors(
-                                &self.workspace_root,
-                                &l.lesson,
-                            ),
+                            crate::memory::anchors::dated_anchors(&self.workspace_root, &l.lesson),
                         )
                     })
                     .collect(),
@@ -362,11 +360,8 @@ impl SessionMemory {
             };
             match self.store.upsert(delta).await {
                 Ok(receipt) => {
-                    reflection_events.extend(memory_logged_events(
-                        &novel,
-                        &receipt.memory_node_ids,
-                        promotes_at,
-                    ));
+                    let live_ids = live::retain_live(&mut novel, &receipt);
+                    reflection_events.extend(memory_logged_events(&novel, &live_ids, promotes_at));
                     true
                 }
                 Err(_) => false,

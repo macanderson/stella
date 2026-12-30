@@ -47,6 +47,7 @@ pub mod ask;
 pub mod bash;
 pub mod batch;
 pub mod call_measure;
+mod command_words;
 /// The canonical tool table, defined in `stella-tool-facts` so a screen
 /// can read a tool row without linking an executor. This path is the one
 /// every caller already spells.
@@ -73,6 +74,7 @@ pub mod netdeny;
 pub mod own_change;
 /// An operator's tool switches, defined in `stella-tool-facts` beside the
 /// table they address. Both sides read one copy.
+pub use stella_tool_facts::person_decisions;
 pub use stella_tool_facts::policy;
 pub mod read;
 /// The last look a mutating file tool takes before it writes. Crate-internal:

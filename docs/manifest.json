@@ -250,6 +250,11 @@
       "status": "implemented",
       "title": "ADR 0049: The serve caps sit far above one host's load"
     },
+    "adr/0050-recorded-context-says-what-it-knows": {
+      "path": "docs/adr/0050-recorded-context-says-what-it-knows.md",
+      "status": "implemented",
+      "title": "ADR 0050: Recorded context says what it knows"
+    },
     "agent-monitor-protocol": {
       "path": "docs/spec/agent-monitor-protocol.md",
       "status": "living",

@@ -8,6 +8,7 @@
 
 mod evidence;
 mod recall;
+mod scope;
 
 use super::*;
 

@@ -441,6 +441,7 @@ fn grant(lineage: &str, reason: &str) -> stella_records::records::promotion::Pro
         from: "advisory".into(),
         to: "blocking".into(),
         approver: "mac".into(),
+        approver_basis: None,
         proposer: None,
         reason: reason.into(),
         mode: "solo".into(),

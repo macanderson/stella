@@ -91,9 +91,10 @@ impl Domains {
         Ok(path)
     }
 
-    /// The bare domain-name vocabulary (what reflection tagging and recall
-    /// filters consume). Consumed by `SessionMemory` (memory.rs) to scope
-    /// `recall_scoped` and per-turn reflection to the workspace's domains.
+    /// Every domain name the workspace declares. Reflection may tag a lesson
+    /// with one of these and nothing else. Recall takes them as its vocabulary,
+    /// which leaves nothing out by itself: the domains a goal selects do that
+    /// (`contextgraph::query_domain_scope`).
     pub fn names(&self) -> Vec<String> {
         self.domains.iter().map(|d| d.name.clone()).collect()
     }

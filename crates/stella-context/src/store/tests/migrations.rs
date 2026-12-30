@@ -574,19 +574,74 @@ fn v14_export_view_columns_are_the_documented_contract() {
             "used_at"
         ],
     );
+    assert_eq!(
+        column_names(&conn, "export_memory_domains_v1"),
+        ["lineage", "domain"],
+    );
 }
 
-/// A v13 store gains both views when it opens. A store rewound to v13 that
+/// A reader outside Stella can take the memories of one domain. Before v15 the
+/// export said nothing about domains, so the only query was "all of them".
+#[tokio::test]
+async fn v15_lets_a_reader_export_one_domains_memories() {
+    use crate::writeback::{ContextDelta, MemoryInput};
+    let (_dir, store) = tmp_store();
+    let write = async |text: &str, domains: &[&str]| {
+        let receipt = store
+            .upsert(
+                ContextDelta::new()
+                    .with_memory(MemoryInput::reflection(text, domains.iter().copied())),
+            )
+            .await
+            .unwrap();
+        receipt.memory_node_ids[0].clone()
+    };
+    write("retry the card processor twice", &["billing", "payments"]).await;
+    write("tokens rotate every hour", &["auth"]).await;
+    write("keep commits small", &[]).await;
+    let forgotten = write("round to cents", &["billing"]).await;
+    assert!(store.supersede_node(&forgotten).unwrap());
+
+    let conn = store.conn();
+    let contents = |sql: &str| -> Vec<String> {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(
+        contents(
+            "SELECT content FROM export_memories_v1
+              WHERE lineage IN (SELECT lineage FROM export_memory_domains_v1
+                                 WHERE domain = 'billing')"
+        ),
+        ["retry the card processor twice"],
+        "one domain's live memories, and not the forgotten one"
+    );
+    assert_eq!(
+        contents(
+            "SELECT content FROM export_memories_v1
+              WHERE lineage NOT IN (SELECT lineage FROM export_memory_domains_v1)"
+        ),
+        ["keep commits small"],
+        "a memory with no domain is still reachable, by having no row"
+    );
+}
+
+/// A v13 store gains every export view when it opens. A store rewound to v13 that
 /// already has them opens too, because the views are `IF NOT EXISTS`.
 #[test]
-fn v14_adds_the_export_views_and_reruns_cleanly() {
+fn v14_and_v15_add_the_export_views_and_rerun_cleanly() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("context.db");
     drop(ContextStore::open(&path).unwrap());
     {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
-            "DROP VIEW export_memories_v1;
+            "DROP VIEW export_memory_domains_v1;
+             DROP VIEW export_memories_v1;
              DROP VIEW export_memory_uses_v1;",
         )
         .unwrap();
@@ -595,7 +650,11 @@ fn v14_adds_the_export_views_and_reruns_cleanly() {
 
     let store = ContextStore::open(&path).unwrap();
     store.integrity_check().unwrap();
-    for view in ["export_memories_v1", "export_memory_uses_v1"] {
+    for view in [
+        "export_memories_v1",
+        "export_memory_uses_v1",
+        "export_memory_domains_v1",
+    ] {
         let n: i64 = store
             .conn()
             .query_row(
@@ -604,7 +663,7 @@ fn v14_adds_the_export_views_and_reruns_cleanly() {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 1, "{view} is created by v14");
+        assert_eq!(n, 1, "{view} is created on open");
     }
     drop(store);
 
@@ -618,7 +677,7 @@ fn v14_adds_the_export_views_and_reruns_cleanly() {
         .unwrap();
     assert_eq!(
         v, SCHEMA_VERSION,
-        "re-running v14 over its own views must not fail"
+        "re-running the steps over their own views must not fail"
     );
 }
 

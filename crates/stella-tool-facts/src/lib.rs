@@ -18,6 +18,7 @@
 //! `stella-tools` re-exports each item here. The old path still works.
 
 pub mod catalog;
+pub mod person_decisions;
 pub mod policy;
 pub mod readiness;
 pub mod subprocess_env;

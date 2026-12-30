@@ -14,7 +14,7 @@ use crate::embed::EmbedderFingerprint;
 use crate::error::ContextError;
 
 /// The current on-disk schema version, tracked in `PRAGMA user_version`.
-pub(crate) const SCHEMA_VERSION: i64 = 14;
+pub(crate) const SCHEMA_VERSION: i64 = 15;
 
 /// The v1 schema. Applied once, inside the migration transaction. Bi-temporal
 /// columns (`valid_from`/`valid_to`/`recorded_at`/`superseded_at`) exist on both
@@ -630,6 +630,33 @@ SELECT r.rowid     AS seq,
  WHERE r.record_kind = 'context_use';
 ";
 
+/// V15 — **the domains of each exported memory**.
+///
+/// `export_memories_v1` lists every live memory and says nothing about which
+/// domain each one belongs to, so a program outside Stella could only take all
+/// of them. `export_memory_domains_v1` holds one row per memory and domain, and
+/// a reader filters by joining the two on `lineage`. A memory with no domain
+/// has no row here.
+///
+/// A new view rather than a column on the old one: `export_memories_v1` is a
+/// contract, and a memory can carry several domains, which one column cannot
+/// hold without a reader having to parse it.
+///
+/// It selects from `export_memories_v1`, so the two cannot disagree about which
+/// memories are live.
+pub(crate) const MIGRATION_V15: &str = "\
+CREATE VIEW IF NOT EXISTS export_memory_domains_v1 AS
+SELECT m.lineage AS lineage,
+       d.name    AS domain
+  FROM export_memories_v1 m
+  JOIN node n
+    ON n.uri = 'memory://' || m.lineage
+   AND n.kind = 'memory'
+   AND n.superseded_at IS NULL
+  JOIN node_domains nd ON nd.node_id = n.id
+  JOIN domain d ON d.id = nd.domain_id;
+";
+
 /// Open a connection with the plane's fixed pragmas: WAL for concurrent
 /// reader/writer, `NORMAL` sync (durable enough with WAL, far cheaper than
 /// `FULL`), foreign keys on, and a busy timeout so a warm-task write never
@@ -763,6 +790,9 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), ContextError> {
     if version < 14 {
         tx.execute_batch(MIGRATION_V14)?;
     }
+    if version < 15 {
+        tx.execute_batch(MIGRATION_V15)?;
+    }
     // ── APPEND POINT — RESERVED SLOT ────────────────────────────────────
     // This is an ordered `if version < N` ladder and `SCHEMA_VERSION` is its
     // high-water mark. Two branches that each add "the next step" merge
@@ -790,7 +820,9 @@ pub(crate) fn migrate(conn: &Connection) -> Result<(), ContextError> {
     //   v14: the export views for programs outside Stella — TAKEN, see
     //        `MIGRATION_V14`.
     //
-    // The next free step is v15: take it and add your own line here.
+    //   v15: the domains of each exported memory — TAKEN, see `MIGRATION_V15`.
+    //
+    // The next free step is v16: take it and add your own line here.
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())

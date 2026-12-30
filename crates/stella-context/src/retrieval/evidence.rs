@@ -30,24 +30,20 @@
 //!   this channel and is worth reading before touching it.
 //!
 //! Domain overlap earns that last slot only because the scope is derived per
-//! query. Judged against the *session's* scope it is not evidence at all: a
-//! session hands recall its whole vocabulary (`Domains::names()` →
-//! `session_host` → `ScopedStore::query`), so "overlaps the query's domains"
-//! degenerates to "carries any tag at all" — a fact about the node that says
-//! nothing about *this* query. Since reflection write-back tags every episode
-//! whose turn touched files, admitting on that predicate re-opened #2289 at
-//! full width: the same tagged notes on every prompt, forever. The rung was
-//! removed outright for exactly that reason, and returns only with the
-//! narrowing that makes it conditional (#2333). Both halves are witnessed —
-//! `a_full_vocabulary_domain_scope_is_not_evidence` (a degenerate scope admits
-//! nothing) and `a_narrowed_domain_scope_is_evidence` (a narrowed one admits
-//! its own domain, and only it).
+//! query. Judged against the workspace's whole vocabulary, "overlaps the
+//! query's domains" degenerates to "carries any tag at all" — a fact about the
+//! node that says nothing about *this* query. Since reflection write-back tags
+//! every episode whose turn touched files, admitting on that predicate
+//! re-opened #2289 at full width: the same tagged notes on every prompt,
+//! forever. The rung was removed outright for exactly that reason, and returns
+//! only with the narrowing that makes it conditional. Two tests witness that:
+//! `a_full_vocabulary_domain_scope_is_not_evidence` (a degenerate
+//! scope admits nothing) and `a_narrowed_domain_scope_is_evidence` (a narrowed
+//! one admits its own domain, and only it).
 //!
-//! Overlap keeps its separate, unconditional job as an RRF ranking signal (one
-//! of the lists [`super::ranking::rrf_fuse`] folds). Ranking and admission read
-//! the same tags through different scopes on purpose: ranking orders what is
-//! already admissible and may lean on a weaker signal; admission decides
-//! whether a frame exists at all, and may not.
+//! The same narrowing partitions the corpus and orders it by overlap
+//! ([`super::scope::RecallScope`]). Admission asks for one thing more: a known
+//! vocabulary, so that the narrowing can be checked rather than assumed.
 //!
 //! Like the rest of `retrieval`'s split-out modules, everything here is a pure
 //! function over already-loaded data. The parent owns the I/O: it streams the
@@ -206,29 +202,28 @@ impl TermEvidence {
 
 /// Whether a query's derived domain scope may serve as admission evidence.
 ///
-/// True iff `query_scope` is a **non-empty proper subset** of `session_scope`.
+/// True iff `query_scope` is a **non-empty proper subset** of `vocabulary`.
 /// Both halves are required, and neither is a stylistic preference:
 ///
 /// - **Non-empty.** A goal that named no workspace file selects no domains, and
 ///   an empty scope cannot distinguish one node from another.
 /// - **Proper subset.** This is the guard against the #2289 regression. If the
-///   query's scope equals the session's, then "shares a domain with the query"
-///   and "is in scope at all" are the *same predicate* — and the second is
-///   already the filter every candidate passed to get here, so the rung would
-///   admit the entire in-scope corpus. A scope must *narrow* to discriminate;
+///   query's scope equals the vocabulary, then "shares a domain with the query"
+///   and "carries a tag" are the *same predicate*, so the rung would admit
+///   every tagged node in the store. A scope must *narrow* to discriminate;
 ///   one that matches the vocabulary has narrowed nothing.
 ///
 /// Set semantics, so a repeated domain cannot inflate the count past the
-/// vocabulary's and fake a narrowing. An empty `session_scope` (a workspace
-/// with no taxonomy) has no proper subset, so the rung correctly never fires
+/// vocabulary's and fake a narrowing. An empty `vocabulary` (a workspace
+/// with no taxonomy, or a caller that does not know it) has no proper subset, so the rung correctly never fires
 /// there rather than firing on everything.
-pub(crate) fn scope_is_query_conditional(query_scope: &[String], session_scope: &[String]) -> bool {
+pub(crate) fn scope_is_query_conditional(query_scope: &[String], vocabulary: &[String]) -> bool {
     if query_scope.is_empty() {
         return false;
     }
-    let session: HashSet<&str> = session_scope.iter().map(String::as_str).collect();
+    let known: HashSet<&str> = vocabulary.iter().map(String::as_str).collect();
     let query: HashSet<&str> = query_scope.iter().map(String::as_str).collect();
-    query.len() < session.len() && query.iter().all(|d| session.contains(d))
+    query.len() < known.len() && query.iter().all(|d| known.contains(d))
 }
 
 /// The assembled admission set: a candidate is admissible iff it is in here.
@@ -352,9 +347,8 @@ mod tests {
 
     #[test]
     fn a_scope_reaching_outside_the_vocabulary_is_not_a_subset() {
-        // Not a narrowing of this session's scope but a different set, and the
-        // out-of-scope half was never a candidate anyway (the scope filter
-        // dropped it), so admitting on it would be admitting on nothing.
+        // Not a narrowing of the vocabulary but a different set, and nothing
+        // says what the unlisted half is.
         let vocabulary = terms(&["retrieval", "tui", "bench"]);
         assert!(!scope_is_query_conditional(
             &terms(&["retrieval", "unlisted"]),

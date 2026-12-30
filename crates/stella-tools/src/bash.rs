@@ -533,6 +533,15 @@ impl Tool for Bash {
                 refusal,
             );
         }
+        // A `stella` subcommand that records what a person decided. The CLI
+        // refuses it too, by the marker set below; this answers before anything
+        // starts, and catches a command that removes the marker first.
+        if let Some(refusal) = crate::command_words::person_decision_refusal(command) {
+            return ToolOutput::classified_error(
+                stella_protocol::ErrorClass::RefusedByPolicy,
+                refusal,
+            );
+        }
         // The same moment, for the same reason. `sleep_advisory` below names a
         // long wait in the result, by which time the turn has already paid for
         // it; past `SLEEP_REFUSAL_THRESHOLD_SECS` the wait is declined here
@@ -582,6 +591,7 @@ impl Tool for Bash {
         // Inject the session scratch directory path AFTER the scrub, so the
         // scrub cannot remove it.
         crate::subprocess_env::inject_scratch_env(&mut cmd, self.scratch.as_deref());
+        crate::person_decisions::mark_agent_child(&mut cmd);
         // No stdin. An inherited stdin is the TUI's terminal: a command that
         // reads it (`cat`, an interactive prompt, a confirmation `read`)
         // silently steals the user's keystrokes and then blocks until the
@@ -754,6 +764,44 @@ mod tests {
             !dir.path().join("probe.txt").exists(),
             "the command must not run on refused input"
         );
+    }
+
+    /// An agent cannot keep, promote or forget in a person's name. The refusal
+    /// comes before the shell starts, so the first command does not run either.
+    #[tokio::test]
+    async fn a_person_decision_is_refused_before_anything_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Bash::new(None)
+            .execute(
+                &serde_json::json!({
+                    "command": "echo hi > probe.txt && stella context keep c-1"
+                }),
+                &cx(dir.path()),
+            )
+            .await;
+        let ToolOutput::Error { message, class, .. } = out else {
+            panic!("expected a refusal, got: {out:?}");
+        };
+        assert_eq!(class, Some(stella_protocol::ErrorClass::RefusedByPolicy));
+        assert!(message.contains("a person's decision"), "{message}");
+        assert!(!dir.path().join("probe.txt").exists());
+    }
+
+    /// The marker the CLI reads, for the calls no text scan can see.
+    #[tokio::test]
+    async fn a_shell_command_is_marked_as_started_by_a_model() {
+        let out = Bash::new(None)
+            .execute(
+                // `bash` refuses a command that spells the whole name.
+                &serde_json::json!({ "command": "env | grep '^STELLA_AGENT_'" }),
+                &cx(std::env::temp_dir()),
+            )
+            .await;
+        let ToolOutput::Ok { content, .. } = out else {
+            panic!("expected ok, got: {out:?}");
+        };
+        let marker = format!("{}=1", crate::person_decisions::AGENT_CHILD_ENV);
+        assert!(content.starts_with(&marker), "{content}");
     }
 
     #[tokio::test]

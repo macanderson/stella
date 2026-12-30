@@ -20,7 +20,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use colored::Colorize;
-use stella_context::{AnchorView, Clock, ContextStore, SystemClock};
+use stella_context::{AnchorView, Clock, ContextStore, EndedAnchor, SystemClock, ValidityEnd};
+
+use crate::memory::world_time::{self, Ending, Gone};
 
 /// Time cap for the auto sweep at mount. Each anchor costs one file
 /// check, and a slow disk — not a long list — is what could make that
@@ -29,14 +31,17 @@ use stella_context::{AnchorView, Clock, ContextStore, SystemClock};
 /// so no anchor can wait forever.
 const MOUNT_SCAN_BUDGET: Duration = Duration::from_millis(200);
 
-/// One anchor the scan found pointing at a file that is no longer there.
-struct StaleAnchor {
-    edge_id: i64,
-    path: String,
-    /// The anchoring record's text — a memory's content or an episode's
-    /// summary — so the report can name what goes stale.
-    source: String,
-}
+/// How long the mount sweep waits for Git to date the files that are gone.
+///
+/// Git has a budget of its own, so a long walk does not leave it with nothing.
+/// Only a mount that finds a file newly gone spends it. If Git needs longer, the
+/// date is a weaker one until `stella memory validate --end-stale` asks again.
+const MOUNT_GIT_BUDGET: Duration = Duration::from_secs(1);
+
+/// How long `stella memory validate` waits for Git to date the files that are
+/// gone. Somebody asked for this scan and is watching it, so it gets longer
+/// than the mount sweep does.
+const VALIDATE_GIT_BUDGET: Duration = Duration::from_secs(10);
 
 /// Open this workspace's context store, if it has one yet. `Ok(None)` is not
 /// an error; it means there is no `context.db` yet. Both callers below treat
@@ -94,8 +99,8 @@ fn mount_scan_capacity(
     }
 }
 
-/// Walk the open `observed_in` anchors and report — or end — the ones whose
-/// file has left the tree.
+/// Walk the `observed_in` anchors and report, or record, what changed: a file
+/// that left the tree, and one that came back.
 ///
 /// This is the *policy* half of #775. The store owns the semantics (ending
 /// world validity is not supersession, and never deletes); deciding which
@@ -109,6 +114,118 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
     let Some(context) = open_context_store(workspace_root)? else {
         return Ok(());
     };
+    // First, so this does not ask Git again about the ones ended below.
+    review_ended_anchors(&context, workspace_root, end_stale)?;
+    review_open_anchors(&context, workspace_root, end_stale)
+}
+
+/// The ended anchors: start the ones whose file is back, and look for a better
+/// date for the rest.
+fn review_ended_anchors(
+    context: &ContextStore,
+    workspace_root: &Path,
+    record: bool,
+) -> Result<(), String> {
+    let ended = context
+        .ended_anchors()
+        .map_err(|e| format!("cannot read ended anchors: {e}"))?;
+    let (returned, gone): (Vec<_>, Vec<_>) = ended
+        .into_iter()
+        .partition(|e| workspace_root.join(&e.anchor.path).exists());
+
+    if !returned.is_empty() {
+        println!(
+            "\n  {} {} ended anchor(s) point at files that are back:",
+            "⚠".yellow(),
+            returned.len()
+        );
+        for e in &returned {
+            println!("    {}", e.anchor.path.yellow());
+        }
+        if record {
+            let count = reopen(context, workspace_root, &returned)?;
+            println!("  {} {count} anchor(s) hold again", "✓".green());
+        } else {
+            println!("  run `stella memory validate --end-stale` to start them again.");
+        }
+    }
+
+    if record {
+        let deadline = Instant::now() + VALIDATE_GIT_BUDGET;
+        let count = improve_dates(context, workspace_root, &gone, deadline)?;
+        if count > 0 {
+            println!(
+                "\n  {} found the commit for {count} end date(s)",
+                "✓".green()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Start each anchor again, from when its file was last changed. Returns how
+/// many now hold.
+fn reopen(
+    context: &ContextStore,
+    workspace_root: &Path,
+    returned: &[EndedAnchor],
+) -> Result<usize, String> {
+    let mut reopened = 0usize;
+    for e in returned {
+        let since = world_time::modified_at(workspace_root, &e.anchor.path);
+        if context
+            .reopen_anchor(e.anchor.edge_id, since.as_deref())
+            .map_err(|err| format!("cannot start anchor {} again: {err}", e.anchor.edge_id))?
+        {
+            reopened += 1;
+        }
+    }
+    Ok(reopened)
+}
+
+/// Ask Git about each end date that no commit gave. A pass that ran out of time
+/// left a weaker one. Returns how many it replaced.
+fn improve_dates(
+    context: &ContextStore,
+    workspace_root: &Path,
+    ended: &[EndedAnchor],
+    deadline: Instant,
+) -> Result<usize, String> {
+    let weak: Vec<&EndedAnchor> = ended
+        .iter()
+        .filter(|e| e.basis != Some(ValidityEnd::Recorded))
+        .collect();
+    let gone: Vec<Gone<'_>> = weak
+        .iter()
+        .map(|e| Gone {
+            path: &e.anchor.path,
+            present_at: &e.anchor.present_at,
+            by: &e.ended_at,
+        })
+        .collect();
+    let mut improved = 0usize;
+    for (e, ending) in weak
+        .iter()
+        .zip(world_time::endings(workspace_root, &gone, deadline))
+    {
+        if ending.basis == ValidityEnd::Recorded
+            && context
+                .end_anchor_validity(e.anchor.edge_id, &ending.at, ending.basis)
+                .map_err(|err| format!("cannot date anchor {}: {err}", e.anchor.edge_id))?
+        {
+            improved += 1;
+        }
+    }
+    Ok(improved)
+}
+
+/// The open anchors: report the ones whose file is gone, and end them if
+/// `end_stale`.
+fn review_open_anchors(
+    context: &ContextStore,
+    workspace_root: &Path,
+    end_stale: bool,
+) -> Result<(), String> {
     let anchors = context
         .open_anchors()
         .map_err(|e| format!("cannot read anchors: {e}"))?;
@@ -129,14 +246,9 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
         );
     }
 
-    let stale: Vec<StaleAnchor> = anchors
+    let stale: Vec<AnchorView> = anchors
         .into_iter()
         .filter(|a| !workspace_root.join(&a.path).exists())
-        .map(|a| StaleAnchor {
-            edge_id: a.edge_id,
-            path: a.path,
-            source: a.source,
-        })
         .collect();
 
     if stale.is_empty() {
@@ -149,11 +261,13 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
         "⚠".yellow(),
         stale.len()
     );
-    for a in &stale {
+    let endings = date_endings(workspace_root, &stale, Instant::now() + VALIDATE_GIT_BUDGET);
+    for (a, ending) in stale.iter().zip(&endings) {
         println!(
-            "    {} — {}",
+            "    {} — {}\n      {}",
             a.path.yellow(),
-            a.source.chars().take(60).collect::<String>().dimmed()
+            a.source.chars().take(60).collect::<String>().dimmed(),
+            describe(&a.held_since, ending).dimmed()
         );
     }
 
@@ -166,26 +280,9 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
         return Ok(());
     }
 
-    // One timestamp for the whole scan, so every anchor this pass ends carries
-    // the same world-time boundary. Stamping each one as it is written would
-    // scatter a single event across a range of instants for no reason.
-    // The same clock the store writes `recorded_at` with, so the two axes are
-    // rendered identically — these strings are compared lexicographically by
-    // every bi-temporal range scan, and a second format would sort wrong.
-    let now = SystemClock.now_rfc3339();
-    let mut ended = 0usize;
-    for a in &stale {
-        match context.end_anchor_validity(a.edge_id, &now) {
-            // `false` means a previous scan already ended it. Not an error, and
-            // not counted — the date the file disappeared stays the first one
-            // recorded rather than being moved forward by every later run.
-            Ok(true) => ended += 1,
-            Ok(false) => {}
-            Err(e) => return Err(format!("cannot end anchor {}: {e}", a.edge_id)),
-        }
-    }
+    let ended = end_anchors(context, &stale, &endings)?;
     println!(
-        "\n  {} ended world validity for {ended} anchor(s) at {now}.\n  \
+        "\n  {} ended world validity for {ended} anchor(s).\n  \
          Belief is untouched: `as_of` queries still report them, because they \
          were never wrong.",
         "✓".green()
@@ -196,7 +293,9 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
 /// Runs [`scan_stale_anchors`] on its own, at every session mount, right
 /// next to warm. It uses the store warm already opened. So a deleted
 /// file's anchor stops feeding graph links, with no need to run
-/// `stella memory validate --end-stale` by hand.
+/// `stella memory validate --end-stale` by hand. A file that is back starts its
+/// anchor again. A switch to another branch takes files away and a switch back
+/// returns them, and each switch may have a session of its own.
 ///
 /// Stays quiet on failure and on success — this is upkeep the session
 /// does for itself, not a report. `stella memory validate` is the
@@ -204,6 +303,28 @@ pub(crate) fn scan_stale_anchors(workspace_root: &Path, end_stale: bool) -> Resu
 pub(crate) fn scan_stale_anchors_at_mount(context: &ContextStore, workspace_root: &Path) {
     let deadline = Instant::now() + MOUNT_SCAN_BUDGET;
     let _ = end_stale_anchors_within_deadline(context, workspace_root, deadline);
+    let deadline = Instant::now() + MOUNT_SCAN_BUDGET;
+    let _ = reopen_returned_anchors_within_deadline(context, workspace_root, deadline);
+}
+
+/// Start again each ended anchor whose file is back, checked before `deadline`.
+///
+/// The one that ended last is checked first. This list only grows, so on a slow
+/// disk a mount may not reach the end of it. `stella memory validate
+/// --end-stale` checks them all.
+fn reopen_returned_anchors_within_deadline(
+    context: &ContextStore,
+    workspace_root: &Path,
+    deadline: Instant,
+) -> Result<usize, String> {
+    let returned: Vec<EndedAnchor> = context
+        .ended_anchors()
+        .map_err(|e| format!("cannot read ended anchors: {e}"))?
+        .into_iter()
+        .take_while(|_| Instant::now() < deadline)
+        .filter(|e| workspace_root.join(&e.anchor.path).exists())
+        .collect();
+    reopen(context, workspace_root, &returned)
 }
 
 /// The bound at work: ends world validity for each open anchor whose
@@ -222,30 +343,63 @@ fn end_stale_anchors_within_deadline(
         return Ok(0);
     }
 
-    let stale: Vec<StaleAnchor> = anchors
+    let stale: Vec<AnchorView> = anchors
         .into_iter()
         .take_while(|_| Instant::now() < deadline)
         .filter(|a| !workspace_root.join(&a.path).exists())
-        .map(|a| StaleAnchor {
-            edge_id: a.edge_id,
-            path: a.path,
-            source: a.source,
-        })
         .collect();
     if stale.is_empty() {
         return Ok(0);
     }
 
+    let endings = date_endings(workspace_root, &stale, Instant::now() + MOUNT_GIT_BUDGET);
+    end_anchors(context, &stale, &endings)
+}
+
+/// Ask when each stale anchor's file went away. Git may run until `deadline`.
+///
+/// One clock reading covers the whole pass, so every anchor left to the scan's
+/// own clock carries the same date.
+fn date_endings(workspace_root: &Path, stale: &[AnchorView], deadline: Instant) -> Vec<Ending> {
     let now = SystemClock.now_rfc3339();
+    let gone: Vec<Gone<'_>> = stale
+        .iter()
+        .map(|a| Gone {
+            path: &a.path,
+            present_at: &a.present_at,
+            by: &now,
+        })
+        .collect();
+    world_time::endings(workspace_root, &gone, deadline)
+}
+
+/// Record each ending, and count the anchors this pass ended. An anchor an
+/// earlier pass ended keeps the date it has and is not counted.
+fn end_anchors(
+    context: &ContextStore,
+    stale: &[AnchorView],
+    endings: &[Ending],
+) -> Result<usize, String> {
     let mut ended = 0usize;
-    for a in &stale {
-        match context.end_anchor_validity(a.edge_id, &now) {
-            Ok(true) => ended += 1,
-            Ok(false) => {}
-            Err(e) => return Err(format!("cannot end anchor {}: {e}", a.edge_id)),
+    for (a, ending) in stale.iter().zip(endings) {
+        if context
+            .end_anchor_validity(a.edge_id, &ending.at, ending.basis)
+            .map_err(|e| format!("cannot end anchor {}: {e}", a.edge_id))?
+        {
+            ended += 1;
         }
     }
     Ok(ended)
+}
+
+/// One anchor's span, and how the end of it is known.
+fn describe(held_since: &str, ending: &Ending) -> String {
+    let end = match ending.basis {
+        ValidityEnd::Recorded => format!("deleted {} (from Git)", ending.at),
+        ValidityEnd::NoLaterThan => format!("gone by {} (from its folder)", ending.at),
+        ValidityEnd::Observed => format!("found missing {} (deletion date unknown)", ending.at),
+    };
+    format!("held from {held_since}, {end}")
 }
 
 #[cfg(test)]
