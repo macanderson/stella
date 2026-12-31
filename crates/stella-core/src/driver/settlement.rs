@@ -193,7 +193,8 @@ fn check_budget(
     // tools it asks for, measured by `driver::step_pace` and read off the
     // turn by the wrapper above. A reserve read off the call alone keeps 8s
     // for a step that thought for 8s and then ran `bash` for 4 minutes, and
-    // the turn then opens a step it cannot finish.
+    // the turn then opens a step it cannot finish. After a refused call that
+    // is about to be re-run, it is at least that call's own time.
     //
     // No safety margin is invented here: the caller owns the deadline
     // (`runtime::one_shot_budget_guard` derives it from `--turn-timeout`, which
@@ -201,7 +202,7 @@ fn check_budget(
     // reserve). A margin baked in at this level would be a second, invisible
     // policy on top of the one the operator configured.
     //
-    // Zero before any step has been timed, which reproduces the reactive
+    // Zero before any call has been timed, which reproduces the reactive
     // check exactly — there is nothing to forecast from yet, and inventing a
     // number would be guessing at the model.
     let reason = match budget.check_deadline_with_reserve(now, reserve) {
@@ -214,9 +215,9 @@ fn check_budget(
         // start work it cannot finish, and a reader who sees "exceeded" on a
         // trial that never exceeded anything learns the wrong thing about it.
         DeadlineOutcome::Closing { remaining } => Some(format!(
-            "task deadline in {:.1}s, less than the {:.1}s the last step took \
-             — stopping with the work already done rather than starting a step \
-             that cannot finish",
+            "task deadline in {:.1}s, less than the {:.1}s one more step is \
+             expected to take — stopping with the work already done rather \
+             than starting a step that cannot finish",
             remaining.as_secs_f64(),
             reserve.as_secs_f64(),
         )),
